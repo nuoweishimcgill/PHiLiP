@@ -530,7 +530,6 @@ void SequentialQuadraticProgrammingStep<Real>::compute(
     bool linesearch_success = false;
     Real fold = 0.0;
     int n_searches = 0;
-    Real initial_merit_function = 0.0;
     while (!linesearch_success) {
 
         augLag.reset(lagrange_mult, penalty_value_);
@@ -555,7 +554,6 @@ void SequentialQuadraticProgrammingStep<Real>::compute(
 
         /* Perform line-search */
         merit_function_value = merit_function_->value(design_variables, tol );
-        if (n_searches == 0) initial_merit_function = merit_function_value;
         pcout
             << "Performing line search..."
             << " Initial merit function value = " << merit_function_value
@@ -614,7 +612,6 @@ void SequentialQuadraticProgrammingStep<Real>::compute(
         << step_state->searchSize
         << " and number of function evaluations: "
         << step_state->nfval
-        << " Initial merit function value = " << initial_merit_function
         << " Final merit function value = " << merit_function_value
         << std::endl;
 
