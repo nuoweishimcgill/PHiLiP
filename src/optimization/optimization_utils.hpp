@@ -22,6 +22,8 @@
 
 #include "optimization/dealii_solver_rol_vector.hpp"
 
+#include <optional>
+
 
 #define SYMMETRIZE_MATRIX_ true
 //#define SYMMETRIZE_MATRIX_ false

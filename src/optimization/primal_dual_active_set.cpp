@@ -70,6 +70,19 @@
 #include "global_counter.hpp"
 
 namespace {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wnon-template-friend"
+    template <typename Tag, typename Tag::type Member>
+    struct PrivateMember {
+        friend typename Tag::type get(Tag) { return Member; }
+    };
+    struct SlacklessObjectiveTag {
+        using type = ROL::Ptr<ROL::Objective<double>> ROL::SlacklessObjective<double>::*;
+        friend type get(SlacklessObjectiveTag);
+    };
+    template struct PrivateMember<SlacklessObjectiveTag, &ROL::SlacklessObjective<double>::obj_>;
+#pragma GCC diagnostic pop
+
     const bool DO_USE_BFGS_BACKUP_FOR_NEWTON = false;
     const bool DO_BFGS_INCREASES_IDENTITY = true;
     const bool DO_PROJECT_DESIGN_FEASIBLE_IN_QP = false;
@@ -1000,7 +1013,8 @@ void PrimalDualActiveSetStep<Real>::compute(
             auto flow_constraints = ROL::dynamicPtrCast<PHiLiP::FlowConstraints<PHILIP_DIM>>(equality_constraints_partitioned.get(0));
 
             auto& slackless_objective = dynamic_cast<ROL::SlacklessObjective<Real>&>(objective);
-            auto objective_simopt = ROL::dynamicPtrCast<ROL::Objective_SimOpt<Real>>(slackless_objective.obj_);
+            auto objective_simopt = ROL::dynamicPtrCast<ROL::Objective_SimOpt<Real>>(
+                slackless_objective.*get(SlacklessObjectiveTag{}));
 
             auto design_sim_ctl = (dynamic_cast<const ROL::PartitionedVector<Real>&>(design_variables)).get(0);
             auto dual_equality_partitioned = dynamic_cast<const ROL::PartitionedVector<Real>&>(dual_equality);
@@ -1321,7 +1335,8 @@ void PrimalDualActiveSetStep<Real>::compute(
 
             // Specifically for the exact reduced hessian
             auto& slackless_objective = dynamic_cast<ROL::SlacklessObjective<Real>&>(objective);
-            auto objective_simopt = ROL::dynamicPtrCast<ROL::Objective_SimOpt<Real>>(slackless_objective.obj_);
+            auto objective_simopt = ROL::dynamicPtrCast<ROL::Objective_SimOpt<Real>>(
+                slackless_objective.*get(SlacklessObjectiveTag{}));
 
             pcout << "Build PDAS_P24_Constrained_Preconditioner..." << std::endl;
             precond = ROL::makePtr<PDAS_P24_Constrained_Preconditioner<Real>>(
