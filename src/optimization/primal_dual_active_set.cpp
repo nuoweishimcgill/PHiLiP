@@ -1109,7 +1109,7 @@ void PrimalDualActiveSetStep<Real>::compute(
     }
     if (is_full_space_) {
         identity_factor_ = identity_factor;//std::max(identity_factor, max_eig_estimate_);
-        identity_factor_ = std::max(identity_factor, 1e-2);//std::max(identity_factor, max_eig_estimate_);
+        identity_factor_ = std::max(identity_factor, 1e-4);//std::max(identity_factor, max_eig_estimate_);
     } else {
         identity_factor_ = identity_factor;
         identity_factor_ = std::max(identity_factor, 1e-4);//std::max(identity_factor, max_eig_estimate_);
