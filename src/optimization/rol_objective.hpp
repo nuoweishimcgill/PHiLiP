@@ -48,7 +48,9 @@ public:
         std::vector< std::pair< unsigned int, unsigned int > > &_ffd_design_variables_indices_dim,
         dealii::TrilinosWrappers::SparseMatrix *precomputed_dXvdXp = nullptr);
   
+    // Override the ROL::Objective_SimOpt<double>::value method.
     using ROL::Objective_SimOpt<double>::value;
+    // Override the ROL::Objective_SimOpt<double>::update method.
     using ROL::Objective_SimOpt<double>::update;
   
     /// Update the simulation and control variables.

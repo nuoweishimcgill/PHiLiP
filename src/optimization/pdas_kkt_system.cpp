@@ -121,28 +121,17 @@ void PDAS_KKT_System<Real>::apply( ROL::Vector<Real> &Hv, const ROL::Vector<Real
     output_dual_equality->zero();
     output_dual_inequality->zero();
 
-    // Rows 1-4: inactive design, active design, inactive slacks, active slacks
-    //// Columns 1-4
+    ///////////// Rows 1-5, Columns 1-5 ////////////
     if ( useSecant_ ) {
-        //output_design->set(*input_design);
-        //getCtlOpt(*output_design)->set(*getCtlOpt(*input_design));
-        //getCtlOpt(*output_design)->scale(10);
-
         secant_->applyB(*getCtlOpt(*output_design),*getCtlOpt(*input_design));
         if (add_identity_ != 0.0) {
             //pcout << "Adding identity matrix of " << add_identity_ << std::endl;
             getCtlOpt(*output_design)->axpy(add_identity_,*getCtlOpt(*input_design));
         }
-        //secant_->applyB(*getCtlOpt(*output_design),*getCtlOpt(*input_design));
-        //getCtlOpt(*output_design)->set(*getCtlOpt(*input_design));
-
-        //secant_->applyB((*output_design),(*input_design));
-        //output_design->set(*input_design);
-        //getCtlOpt(*output_design)->axpy(add_identity_,*getCtlOpt(*input_design));
-        //getCtlOpt(*output_design)->set(*getCtlOpt(*input_design));
-        //output_design->scale(1000);
     } else {
+        ///// Contribution from objective hessian Fuu, Fua, Fau, Faa to rows 1-5
         objective_->hessVec(*output_design,*input_design,*design_variables_,tol);
+        ///// Contribution from equality constraints adjoint Hessian, phi Rxx, lambda hxx to rows 1-5
         equality_constraints_->applyAdjointHessian(*temp_design_, *dual_equality_, *input_design, *design_variables_, tol);
         output_design->axpy(one,*temp_design_);
 
@@ -154,42 +143,23 @@ void PDAS_KKT_System<Real>::apply( ROL::Vector<Real> &Hv, const ROL::Vector<Real
             getCtlOpt(*output_design)->axpy(secantFactor,*getCtlOpt(*temp_design));
         }
 
-        //pcout << "Adding max eig estimate identity matrix of " << max_eig_estimate_ << std::endl;
-
+        ///// Add identity matrix to Laa
         const double identity_plus_eig = add_identity_ + max_eig_estimate_;
-
-        // secant_->applyB(*getCtlOpt(*temp_design_),*getCtlOpt(*input_design));
-        // output_design->axpy(one,*temp_design_);
-        // output_design->scale(one/2.0);
         if (identity_plus_eig != 0.0) {
             pcout << "Adding identity matrix of " << identity_plus_eig << std::endl;
             getCtlOpt(*output_design)->axpy(identity_plus_eig,*getCtlOpt(*input_design));
         }
-
-        //getCtlOpt(*output_design)->set(*getCtlOpt(*input_design));
-        //output_design->scale(1000);
     }
-    //objective_->hessVec(*output_design,*input_design,*design_variables_, tol);
-    //secant_->applyB(*output_design,*input_design);
-    //double add_identity = 1.0; // 10.0
-    //getOpt(*output_design)->axpy(add_identity_,*getOpt(*input_design));
 
-    //objective_->hessVec(*output_design,*input_design,*design_variables_,tol);
-    //equality_constraints_->applyAdjointHessian(*temp_design_, *dual_equality_, *input_design, *design_variables_, tol);
-    //output_design->axpy(one,*temp_design_);
-
-    //output_design->zero();
-    //double add_identity = 10.0; // 10.0
-    //output_design->axpy(add_identity,*input_design);
-    //std::cout << "output_design1 " << output_design->norm() << std::endl;
-
-    //// Columns 5-6
+    ///////////// Rows 1-5, Columns 6-8 ////////////
+    ///// Contribution from equality constraints Jacobian, Ru, Ra, hu, ha to rows 1-5
     equality_constraints_->applyAdjointJacobian(*temp_design_, *input_dual_equality, *design_variables_, tol);
     output_design->axpy(one,*temp_design_);
-    //std::cout << "output_design2 " << temp_design_->norm() << std::endl;
 
-    //// Columns 7-10
-    if (SYMMETRIZE_MATRIX_) {
+
+    ///////////// Rows 1-5, Columns 9-12 ////////////
+    ///// Contribution from bound constraints to rows 1-5
+    if (SYMMETRIZE_MATRIX_) { //// remove inactive contributions
         temp_dual_inequality_->set(*input_dual_inequality);
         bound_constraints_->pruneInactive(*temp_dual_inequality_,*des_plus_dual_,bounded_constraint_tolerance_);
         output_design->axpy(one,*temp_dual_inequality_);
@@ -197,14 +167,13 @@ void PDAS_KKT_System<Real>::apply( ROL::Vector<Real> &Hv, const ROL::Vector<Real
         output_design->axpy(one,*input_dual_inequality);
     }
 
-    // Rows 5-6: inactive dual_equality, active dual_equality
-    //// Columns 1-4
+    ///////////// Rows 6-8, Columns 1-5 ////////////
+    ///// Contribution from equality constraints Jacobian, Ru, Ra, hu, ha to rows 6-8
     equality_constraints_->applyJacobian(*output_dual_equality, *input_design, *design_variables_, tol);
 
-    // Rows 7-10: inactive dual_inequality, active dual_inequality
-    //// Rows 7 & 9
+    ///////////// Rows 6-12, Columns 6-12 ////////////
     output_dual_inequality->zero();
-    if (SYMMETRIZE_MATRIX_) {
+    if (SYMMETRIZE_MATRIX_) { //// no contributions if inactive constraints are removed
         // Zeros-out identtity in bottom right corner.
         //temp_dual_inequality_->set(*input_dual_inequality);
         //bound_constraints_->pruneActive(*temp_dual_inequality_,*des_plus_dual_,bounded_constraint_tolerance_);
@@ -215,7 +184,7 @@ void PDAS_KKT_System<Real>::apply( ROL::Vector<Real> &Hv, const ROL::Vector<Real
         output_dual_inequality->axpy(one,*temp_dual_inequality_);
     }
 
-    //// Rows 8 & 10
+    ///////////// Rows 9-12, Columns 1-5 ////////////
     temp_dual_inequality_->set(*input_design);
     bound_constraints_->pruneInactive(*temp_dual_inequality_,*des_plus_dual_,bounded_constraint_tolerance_);
     output_dual_inequality->axpy(one,*temp_dual_inequality_);

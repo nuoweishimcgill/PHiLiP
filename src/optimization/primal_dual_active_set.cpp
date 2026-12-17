@@ -44,6 +44,8 @@
 // Modified by Doug Shi-Dong
 // Original source file from Trilinos/packages/rol/src/step/ROL_PrimalDualActiveSetStep.hpp
 // Modified for the PHiLiP project
+#include <cstdint>
+#include <fstream>
 
 #include "ROL_LineSearch.hpp"
 #include "ROL_AugmentedLagrangian.hpp"
@@ -81,21 +83,14 @@ namespace {
     const double bound_constraint_tolerance = 1e-8; // Positive epsilon means that x = boundconstraint is ACTIVE when pruneActive occurs
 
     double get_penalty_value(const double gnorm, const bool is_full_space) {
-        double penalty_value = 1.0e-1;
-        if (is_full_space) {
-            penalty_value = 1.0e-1;
-        } else {
-            penalty_value = 10.0/(gnorm);
-        }
-        penalty_value = penalty_value*penalty_value;
-        //penalty_value = 10.0/gnorm;
-        penalty_value = 1e-2/gnorm;
-        //penalty_value = 1.0e+2;
+        (void) is_full_space;
+        double penalty_value = 10.0/gnorm;
         return penalty_value;
     }
 }
 namespace PHiLiP {
 
+// A wrapper class around FlowConstraints that solve Jacobian and Adjoint Jacobian with ILU instead of GMRES
 class ApproximateJacobianFlowConstraints : public ROL::Constraint_SimOpt<double> {
 private:
     const ROL::Ptr<FlowConstraints<PHILIP_DIM>> flow_constraints_;
@@ -218,7 +213,7 @@ public:
     }
 };
 
-
+// Measure how far the design variables would move if the gradient was applied to the design variables, it returns a value that is the length of the step
 template <typename Real>
 Real PrimalDualActiveSetStep<Real>::computeCriticalityMeasure(
     Vector &design_variables,
@@ -236,6 +231,7 @@ Real PrimalDualActiveSetStep<Real>::computeCriticalityMeasure(
     return desvar_tmp_->norm();
 }
 
+// Constructor
 template <typename Real>
 PrimalDualActiveSetStep<Real>::PrimalDualActiveSetStep( ROL::ParameterList &parlist ) 
     : ROL::Step<Real>::Step(),
@@ -243,8 +239,6 @@ PrimalDualActiveSetStep<Real>::PrimalDualActiveSetStep( ROL::ParameterList &parl
       krylov_(ROL::nullPtr),
       iter_Krylov_(0), flag_Krylov_(0), n_active_(0), itol_(0),
       maxit_(0), iter_PDAS_(0), flag_PDAS_(0), stol_(0), gtol_(0), scale_(0),
-      //active_set_tolerance_(-ROL::ROL_EPSILON<Real>()), // Negative epsilon means that x = boundconstraint is INACTIVE when pruneActive occurs
-      //active_set_tolerance_(ROL::ROL_EPSILON<Real>()), // Positive epsilon means that x = boundconstraint is ACTIVE when pruneActive occurs
       active_set_tolerance_(1e-8), // Positive epsilon means that x = boundconstraint is ACTIVE when pruneActive occurs
       feasible_(false),
       index_to_project_interior(0),
@@ -264,30 +258,29 @@ PrimalDualActiveSetStep<Real>::PrimalDualActiveSetStep( ROL::ParameterList &parl
       useSecantHessVec_(false),
       pcout(std::cout, dealii::Utilities::MPI::this_mpi_process(MPI_COMM_WORLD)==0)
 {
+    // Configure numerical output
     std::cout << std::scientific;
     std::cout << std::showpos;
     std::cout.precision(12); 
-
     Real one(1), oem4(1.e-4), oem5(1.e-5);
-    // ROL::Algorithmic parameters
+
+    // ROL::Algorithmic parameters for the PDAS step
     maxit_ = parlist_.sublist("Step").sublist("Primal Dual Active Set").get("Iteration Limit",10);
     stol_ = parlist_.sublist("Step").sublist("Primal Dual Active Set").get("Relative ROL::Step Tolerance",oem5);
     gtol_ = parlist_.sublist("Step").sublist("Primal Dual Active Set").get("Relative Gradient Tolerance",oem4);
     scale_ = parlist_.sublist("Step").sublist("Primal Dual Active Set").get("Dual Scaling", one);
-    // Build secant object
+    
+    // Configure and create secant approximations for the PDAS step
     esec_ = ROL::StringToESecant(parlist_.sublist("General").sublist("Secant").get("Type","Limited-Memory BFGS"));
-    //esec_ = ROL::StringToESecant(parlist_.sublist("General").sublist("Secant").get("Type","Limited-Memory SR1"));
     useSecantHessVec_ = parlist_.sublist("General").sublist("Secant").get("Use as Hessian", false); 
-
     useSecantPrecond_ = parlist_.sublist("General").sublist("Secant").get("Use as Preconditioner", false);
+    objective_secant_ = ROL::SecantFactory<Real>(parlist_);
+    lagrangian_secant_ = ROL::SecantFactory<Real>(parlist_);
 
-    //parlist_.sublist("General").sublist("Secant").set("Maximum Storage",1000);
-    //if ( useSecantHessVec_ || useSecantPrecond_ ) {
-      objective_secant_ = ROL::SecantFactory<Real>(parlist_);
-      lagrangian_secant_ = ROL::SecantFactory<Real>(parlist_);
-    //}
     // Build Krylov object
     krylov_ = ROL::KrylovFactory<Real>(parlist_);
+
+    // Force the use of BFGS for the PDAS step
     d_force_use_bfgs = false;
 }
 
@@ -302,38 +295,37 @@ void PrimalDualActiveSetStep<Real>::initialize(
     ROL::BoundConstraint<Real> &bound_constraints, 
     ROL::AlgorithmState<Real> &algo_state )
 {
+    // Run the shared initialization, allocate primal/gradient/active-set workspace, evaluate the objective, and initialize bound multipliers.
     initialize(design_variables, gradient_vec_to_clone, gradient_vec_to_clone, objective, bound_constraints, algo_state);
 
+    // Check if the equality constraints are a FlowConstraints object
     (void) equality_constraints;
     try {
         auto& equality_constraints_partitioned = dynamic_cast<ROL::Constraint_Partitioned<Real>&>(equality_constraints);
-        auto& flow_constraints = dynamic_cast<PHiLiP::FlowConstraints<PHILIP_DIM>&>(*equality_constraints_partitioned.get(0));
+        auto& flow_constraints = dynamic_cast<PHiLiP::FlowConstraints<PHILIP_DIM>&>(*equality_constraints_partitioned.get(0)); //get(0) returns ROL::Constraint<Real>
         (void) flow_constraints;
         flow_constraints.flow_CFL_ = 0.0;
         is_full_space_ = true;
         std::cout << "Found a FlowConstraints, full-space optimization occuring..." << std::endl;
     } catch (...) {
     }
-    ROL::Ptr<ROL::StepState<Real> > step_state = ROL::Step<Real>::getState();
 
+    // Allocate equality-constraint residual storage, This vector will hold c(x).
+    ROL::Ptr<ROL::StepState<Real> > step_state = ROL::Step<Real>::getState();
     step_state->constraintVec = constraint_vec_to_clone.clone();
 
-    // Initialize equality dual variable
-    Real one(1);
-    //dual_equality_ = constraint_vec_to_clone.clone(); 
-    //dual_equality_->set((step_state->constraintVec)->dual());
-    //dual_equality_->scale(-one);
-
+    // Allocate equality multipliers and initialize the trial value (lambda)
     dual_equality_ = dual_equality.clone();
     new_dual_equality_ = dual_equality.clone();
     new_dual_equality_->set(dual_equality);
 
+    // Allocate equality-multiplier direction workspace
+    Real one(1);
     search_direction_dual_ = constraint_vec_to_clone.clone(); 
     search_direction_dual_->set((step_state->constraintVec)->dual());
     search_direction_dual_->scale(-one);
 
     index_to_project_interior = 0;
-
 }
 
 template<typename Real>
@@ -345,44 +337,48 @@ void PrimalDualActiveSetStep<Real>::initialize(
     ROL::BoundConstraint<Real> &bound_constraints, 
     ROL::AlgorithmState<Real> &algo_state )
 {
+    // Formation Flag
     is_full_space_ = false;
 
+    // Initialize state
     ROL::Ptr<ROL::StepState<Real> > step_state = ROL::Step<Real>::getState();
     Real zero(0);
+
     // Initialize state descent direction and gradient storage
     step_state->descentVec  = search_direction_vec_to_clone.clone();
     step_state->gradientVec = gradient_vec_to_clone.clone();
     step_state->searchSize  = zero;
-    // Initialize additional storage
-    des_plus_dual_ = design_variables.clone(); 
-    search_temp_ = design_variables.clone();
-    new_design_variables_ = design_variables.clone();
-    search_direction_active_set_   = search_direction_vec_to_clone.clone(); 
-    desvar_tmp_ = design_variables.clone(); 
-    quadratic_residual_  = gradient_vec_to_clone.clone();
-    gradient_active_set_   = gradient_vec_to_clone.clone(); 
-    gradient_inactive_set_   = gradient_vec_to_clone.clone(); 
-    gradient_tmp1_ = gradient_vec_to_clone.clone(); 
 
+    // Primal variables and step workspace Store the trial design and temporary vectors for the step.
+    new_design_variables_ = design_variables.clone();
+    search_temp_ = design_variables.clone(); 
+    desvar_tmp_ = design_variables.clone(); 
+    search_direction_active_set_   = search_direction_vec_to_clone.clone(); 
+
+    // Current active-set classification
+    des_plus_dual_ = design_variables.clone();  // Active set predictor 
     active_set = design_variables.clone(); 
     inactive_set = design_variables.clone(); 
     uncertain_set = design_variables.clone(); 
-
 	active_set->zero();
 	inactive_set->zero();
 	uncertain_set->zero();
 
+    //Active-set history and change tracking, Compare successive classifications and count changes.
     old_active_set = design_variables.clone(); 
     old_inactive_set = design_variables.clone(); 
     changing_set = design_variables.clone();
     changing_set_count = design_variables.clone();
 	changing_set_count->zero();
 
+    // Gradient and quadratic-subproblem workspace, Store residuals, gradient components, and gradient history.
+    quadratic_residual_  = gradient_vec_to_clone.clone();
+    gradient_active_set_   = gradient_vec_to_clone.clone(); 
+    gradient_inactive_set_   = gradient_vec_to_clone.clone(); 
+    gradient_tmp1_ = gradient_vec_to_clone.clone(); 
     old_gradient_ = gradient_vec_to_clone.clone(); 
-    // Project design_variables onto constraint set
-    //bound_constraints.project(design_variables);
-    // Update objective function, get value, and get gradient
-    //Real tol = std::sqrt(ROL::ROL_EPSILON<Real>());
+
+    // Initial objective evaluation and convergence information
     Real tol = ROL::ROL_EPSILON<Real>();
     objective.update(design_variables,true,90000);
     algo_state.value = objective.value(design_variables,tol);
@@ -390,15 +386,11 @@ void PrimalDualActiveSetStep<Real>::initialize(
     algo_state.gnorm = computeCriticalityMeasure(design_variables,objective,bound_constraints,tol);
     algo_state.ngrad++;
 
-    // Initialize inequality variable
+    // Bound multipliers and their history
     dual_inequality_ = search_direction_vec_to_clone.clone(); 
-    //dual_inequality_->setScalar(0.01);
     dual_inequality_->setScalar(0.0);
     old_dual_inequality_ = dual_inequality_->clone(); 
     old_dual_inequality_->set(*dual_inequality_);
-    //Real one(1);
-    //dual_inequality_->set((step_state->gradientVec)->dual());
-    //dual_inequality_->scale(-one);
 }
 
 
@@ -430,11 +422,13 @@ void PrimalDualActiveSetStep<Real>::compute_PDAS_rhs(
     // PDAS is solving a linear (quadratic objective) problem.
     Real one(1);
     Real tol = ROL::ROL_EPSILON<Real>();
-
+    
+    // Allocate the RHS vectors for the PDAS step
     VectorPtr rhs_design          = rhs_partitioned.get(0);
     VectorPtr rhs_dual_equality   = rhs_partitioned.get(1);
     VectorPtr rhs_dual_inequality = rhs_partitioned.get(2);
 
+    // Allocate a temporary vector for the dual inequality
     VectorPtr rhs_dual_inequality_temp = rhs_dual_inequality->clone();
 
     // ********************
@@ -442,10 +436,11 @@ void PrimalDualActiveSetStep<Real>::compute_PDAS_rhs(
     // Row 1-5
     // ********************
     VectorPtr rhs_design_temp = rhs_design->clone(); 
-    // rhs_design = objective_gradient + constraint^T dualEquality + dualInequality
     (void) old_objective_gradient;
     (void) old_design_variables;
-    //rhs_design->set( old_objective_gradient );
+
+
+    // Objective RHS
     if (objective_type == 2) {
         // Given a nonlinear objective I(x) w.r.t. design variables x, its gradient dI/dx is also nonlinear.
         // Assume a quadratic objectve J(x) that models I(x), with design variables x, matrix H, and vector f such that
@@ -456,20 +451,26 @@ void PrimalDualActiveSetStep<Real>::compute_PDAS_rhs(
         // we can compute the constant vector (f) by subtracting H x_old from the nonlinear (dJ/dx)_old
         //     f = (dJ/dx)_old - H x_old
         // such that (dJ/dx)_new = H x_new + f = (dJ/dx)_old + H (x_new - x_old)
+
+        // Compute the gradient of the objective at the old design variables
         objective.gradient(*rhs_design, old_design_variables, tol);
 
+        // Compute the difference between the new and old design variables (dx = x_new - x_old)
         VectorPtr dx_design = new_design_variables.clone(); 
         dx_design->set(new_design_variables);
         dx_design->axpy(-one, old_design_variables);
+
+        // Apply the secant approximation to the difference in design variables (H dx)
         if ( useSecant ) {
             rhs_design_temp->set(*dx_design);
             secant.applyB(*getCtlOpt(*rhs_design_temp),*getCtlOpt(*dx_design));
-            //secant.applyB(*rhs_design_temp,*dx_design);
-        } else {
-            //objective.hessVec(*getCtlOpt(*rhs_design_temp),*getCtlOpt(*dx_design),old_design_variables,tol);
+        } else {            
             objective.hessVec(*rhs_design_temp,*dx_design,old_design_variables,tol);
         }
+
+        // Add H dx to the old gradient
         rhs_design->axpy(one, *rhs_design_temp);
+
     } else if (objective_type == 1) {
         objective.gradient(*rhs_design, old_design_variables, tol);
     } else if (objective_type == 0) {
@@ -483,26 +484,17 @@ void PrimalDualActiveSetStep<Real>::compute_PDAS_rhs(
     for (int i = 0; i < rhs_size; ++i) {
         rhs_dealii[i] = *get_value(i, *rhs_design);
     }
-    //std::cout<<"Dense RHS_original_vector 1:"<<std::endl;
-    //rhs_dealii.print(std::cout, 10);
 
+    // Equality constraint RHS
     if (constraint_type == 1) {
         equality_constraints.applyAdjointJacobian(*rhs_design_temp, new_dual_equality, old_design_variables, tol);
     } else if (constraint_type == 0) {
         equality_constraints.applyAdjointJacobian(*rhs_design_temp, new_dual_equality, new_design_variables, tol);
     }
     rhs_design->axpy(one, *rhs_design_temp);
-    //for (int i = 0; i < rhs_size; ++i) {
-    //    rhs_dealii[i] = *get_value(i, *rhs_design);
-    //}
-    //std::cout<<"Dense RHS_original_vector 2:"<<std::endl;
-    //rhs_dealii.print(std::cout, 10);
+
     rhs_design->axpy(one, dual_inequality);
-    //for (int i = 0; i < rhs_size; ++i) {
-    //    rhs_dealii[i] = *get_value(i, *rhs_design);
-    //}
-    //std::cout<<"Dense RHS_original_vector 3:"<<std::endl;
-    //rhs_dealii.print(std::cout, 10);
+
     if (objective_type == 2) pcout << "quadratic objective_type ";
     if (objective_type == 1) pcout << "linear objective_type ";
     if (objective_type == 0) pcout << "nonlinear objective_type ";
@@ -547,13 +539,18 @@ void PrimalDualActiveSetStep<Real>::compute_PDAS_rhs(
     // ********************
     rhs_dual_inequality->zero();
 
+    // Active: xi - BOUND, Inactive: 0
     get_active_design_minus_bound(*rhs_dual_inequality, new_design_variables, des_plus_dual, bound_constraints);
-    auto inactive_dual_inequality = dual_inequality.clone();
+    // Active: 0, Inactive: dual_inequality
+    auto inactive_dual_inequality = dual_inequality.clone(); 
     inactive_dual_inequality->set(dual_inequality);
     bound_constraints.pruneActive(*inactive_dual_inequality,des_plus_dual, bound_constraint_tolerance);
+    // Active: xi - BOUND, Inactive: dual_inequality
     rhs_dual_inequality->plus(*inactive_dual_inequality);
 
     pcout << "RHS dual_inequality1 norm: " << rhs_dual_inequality->norm() << std::endl;
+
+    // Symmetrize the matrix
     if (SYMMETRIZE_MATRIX_) {// && !(objective_type==0 && constraint_type==0)) {
         rhs_dual_inequality_temp->set(*rhs_dual_inequality);
         bound_constraints.pruneActive(*rhs_dual_inequality_temp,des_plus_dual,bound_constraint_tolerance);
@@ -574,27 +571,19 @@ void PrimalDualActiveSetStep<Real>::compute_PDAS_rhs(
         bound_constraints.pruneInactive(*rhs_dual_inequality,des_plus_dual,bound_constraint_tolerance);
 
     }
-    //for (int i = 0; i < rhs_size; ++i) {
-    //    rhs_dealii[i] = *get_value(i, *rhs_design);
-    //}
-    //std::cout<<"Dense RHS_original_vector 4:"<<std::endl;
-    //rhs_dealii.print(std::cout, 10);
-
-
 
     pcout << "RHS design : " << rhs_design->norm() << std::endl;
     pcout << "RHS dual_equality : " << rhs_dual_equality->norm() << std::endl;
     pcout << "RHS dual_inequality : " << rhs_dual_inequality->norm() << std::endl;
 
-    auto dual_des_inequality = dynamic_cast<ROL::PartitionedVector<Real>&>(*rhs_dual_inequality).get(0);
-    auto dual_slack_inequality = dynamic_cast<ROL::PartitionedVector<Real>&>(*rhs_dual_inequality).get(1);
+    auto dual_des_inequality = dynamic_cast<ROL::PartitionedVector<Real>&>(*rhs_dual_inequality).get(0); // original primal-variable bound residuals
+    auto dual_slack_inequality = dynamic_cast<ROL::PartitionedVector<Real>&>(*rhs_dual_inequality).get(1); // original slack-variable bound residuals
     pcout << "RHS dual_des_inequality : " << dual_des_inequality->norm() << std::endl;
     pcout << "RHS dual_slack_inequality : " << dual_slack_inequality->norm() << std::endl;
 
     // Multiply result by -1
     rhs_partitioned.scale(-one);
     pcout << "RHS part : " << rhs_partitioned.norm() << std::endl;
-
     pcout << "RHS design size: " << rhs_design->dimension() << std::endl;
     pcout << "RHS dual_equality size: " << rhs_dual_equality->dimension() << std::endl;
     pcout << "RHS dual_inequality size: " << rhs_dual_inequality->dimension() << std::endl;
@@ -753,6 +742,24 @@ void PrimalDualActiveSetStep<Real>::printSearchDirection (
     std::cout << std::noshowpos;
 }
 
+void write_dense_matrix(const std::string &filename, const dealii::FullMatrix<double> &matrix)
+{
+    std::ofstream out(filename, std::ios::binary);
+    if (!out) {
+        std::cout << "Failed to open " << filename << std::endl;
+        return;
+    }
+    const std::int32_t n = static_cast<std::int32_t>(matrix.m());
+    out.write(reinterpret_cast<const char *>(&n), sizeof(n));
+    for (std::int32_t row = 0; row < n; ++row) {
+        for (std::int32_t col = 0; col < n; ++col) {
+            const double value = matrix(row, col);
+            out.write(reinterpret_cast<const char *>(&value), sizeof(value));
+        }
+    }
+    std::cout << "Wrote " << filename << " (" << n << " x " << n << ")" << std::endl;
+}
+
 template<typename Real>
 void printKktSystem (const ROL::Vector<Real>& rhs,
                      const ROL::LinearOperator<Real>& hessian,
@@ -787,7 +794,8 @@ void printKktSystem (const ROL::Vector<Real>& rhs,
         }
     }
     std::cout<<"Dense M preconditioner matrix:"<<std::endl;
-    M_preconditioner_matrix.print_formatted(std::cout, 10, true, 18, "0", 1., 0.);
+    //M_preconditioner_matrix.print_formatted(std::cout, 10, true, 18, "0", 1., 0.);
+    write_dense_matrix("P_inverse_matrix.bin", M_preconditioner_matrix);
 
     for (int i = 0; i < n_columns_to_print; ++i) {
         std::cout << "RHS NUMBER: " << i+1 << " OUT OF " << rhs_size << ": ";
@@ -801,8 +809,8 @@ void printKktSystem (const ROL::Vector<Real>& rhs,
         }
     }
     std::cout<<"Dense original matrix:"<<std::endl;
-    A_original_matrix.print_formatted(std::cout, 10, true, 18, "0", 1., 0.);
-
+    //A_original_matrix.print_formatted(std::cout, 10, true, 18, "0", 1., 0.);
+    write_dense_matrix("K_matrix.bin", A_original_matrix);
 
     for (int i = 0; i < n_columns_to_print; ++i) {
         std::cout << "RHS NUMBER: " << i+1 << " OUT OF " << rhs_size << ": ";
@@ -820,11 +828,13 @@ void printKktSystem (const ROL::Vector<Real>& rhs,
         }
     }
     std::cout<<"Dense MA preconditioned system:"<<std::endl;
-    MA_preconditioned_system.print_formatted(std::cout, 10, true, 18, "0", 1., 0.);
+    write_dense_matrix("PinvK_matrix.bin", MA_preconditioned_system);
+    //MA_preconditioned_system.print_formatted(std::cout, 10, true, 18, "0", 1., 0.);
 
-    std::cout<<"Dense M*A preconditioned system:"<<std::endl;
-    M_preconditioner_matrix.mmult(MA_preconditioned_system, A_original_matrix, false);
-    MA_preconditioned_system.print_formatted(std::cout, 10, true, 18, "0", 1., 0.);
+    // std::cout<<"Dense M*A preconditioned system:"<<std::endl;
+    // M_preconditioner_matrix.mmult(MA_preconditioned_system, A_original_matrix, false);
+    //MA_preconditioned_system.print_formatted(std::cout, 10, true, 18, "0", 1., 0.);
+    //write_dense_matrix("PinvK_matrix.bin", MA_preconditioned_system);
 
     dealii::LinearAlgebra::distributed::Vector<double> rhs_dealii(rhs_size);
     for (int i = 0; i < rhs_size; ++i) {
@@ -857,12 +867,12 @@ namespace {
 
         const double rhs_norm = right_hand_side.l2_norm();
         (void) rhs_norm;
+        // Does not apply to FGMRES
         const bool     right_preconditioning = false;//true; // default: false
-        // Left-preconditioning uses preconditioned residual by default.
-        // Right-preconditioning uses preconditioned residual by default.
-        // The non-default uses 1 additional MatrixVector-mult.
-        const bool     use_default_residual = true;//false;//true;//false; // default: true
-        const bool     force_re_orthogonalization = true;//false; // default: false
+        const bool     use_default_residual = true; // default: true
+        const bool     force_re_orthogonalization = true; // default: false
+
+        // Tolerance for the solver
         const double tolerance = (use_default_residual + right_preconditioning == 1) ?
                                  1e-10: // preconditioned_residual
                                  std::min(1e-10, std::max(1e-6 * rhs_norm, 1e-11)); // true residual
@@ -878,12 +888,9 @@ namespace {
 
         (void) preconditioner;
         const unsigned int     max_n_tmp_vectors = 250;
-        //Solver_types solver_type = gmres;
-        // Used for most results
         Solver_types solver_type = fgmres;
-        //Solver_types solver_type = gmres;
-        switch(solver_type) {
 
+        switch(solver_type) {
             case gmres: {
                 typedef typename dealii::SolverGMRES<VectorType>::AdditionalData AddiData_GMRES;
                 AddiData_GMRES add_data_gmres( max_n_tmp_vectors, right_preconditioning, use_default_residual, force_re_orthogonalization);
@@ -903,7 +910,6 @@ namespace {
                 dealii::SolverFGMRES<VectorType> solver_fgmres(solver_control, add_data_fgmres);
                 try {
                     solver_fgmres.solve(matrix_A, solution, right_hand_side
-                    //, dealii::PreconditionIdentity());
                     , preconditioner);
                 } catch(...) {
                     solution = right_hand_side;
@@ -913,7 +919,6 @@ namespace {
             default: break;
         }
         return solver_control.get_history_data();
-
     }
 }
 
@@ -929,12 +934,12 @@ void PrimalDualActiveSetStep<Real>::compute(
     ROL::BoundConstraint<Real> &bound_constraints, 
     ROL::AlgorithmState<Real> &algo_state )
 {
-
+    // Set up the PDAS step
     constexpr bool DO_LINESEARCH_IN_QP = false;
-    //constexpr bool DO_USE_APPROXIMATE_PRECONDITIONER = false;
     constexpr bool DO_USE_POWER_METHOD_SHIFT_EIGENVALUES = false;
     constexpr bool DO_PROJECT_DUAL_WITH_DESIGN = false;
-
+    const bool use_second_order_terms = false;
+    const bool use_approximate_preconditioner = true;
     const bool oldSecantHessVec = useSecantHessVec_;
     if (d_force_use_bfgs) {
         useSecantHessVec_ = true;
@@ -957,23 +962,30 @@ void PrimalDualActiveSetStep<Real>::compute(
     // 2. Use active set to determine search direction of the active constraints
     // 3. Solve KKT system for remaining inactive constraints
 
+    // Allocate the RHS vectors for the PDAS step
     VectorPtr rhs_design = design_variables.clone();
     VectorPtr rhs_dual_equality = dual_equality.clone();
     VectorPtr rhs_dual_inequality = design_variables.clone();
 
+    // Partition the RHS vectors
     ROL::Ptr<ROL::PartitionedVector<Real>> rhs_partitioned = ROL::makePtr<ROL::PartitionedVector<Real>>(
             std::vector<VectorPtr >( {rhs_design, rhs_dual_equality, rhs_dual_inequality}));
 
+
+    // Allocate the search direction vectors for the PDAS step
     VectorPtr search_design = design_variables.clone();
     VectorPtr search_dual_equality = dual_equality.clone();
     VectorPtr search_dual_inequality = design_variables.clone();
 
+    // Partition the search direction vectors
     ROL::Ptr<ROL::PartitionedVector<Real>> search_partitioned = ROL::makePtr<ROL::PartitionedVector<Real>>(
             std::vector<VectorPtr >( {search_design, search_dual_equality, search_dual_inequality}));
 
+    // Allocate temporary vectors for the PDAS step
     VectorPtr rhs_design_temp = rhs_design->clone(); 
     VectorPtr rhs_dual_inequality_temp = rhs_dual_inequality->clone();
 
+    // Allocate the objective gradient vector for the PDAS step
     Real tol = ROL::ROL_EPSILON<Real>();
     VectorPtr objective_gradient = design_variables.clone();
     objective.gradient(*objective_gradient, design_variables, tol);
@@ -988,7 +1000,7 @@ void PrimalDualActiveSetStep<Real>::compute(
             auto flow_constraints = ROL::dynamicPtrCast<PHiLiP::FlowConstraints<PHILIP_DIM>>(equality_constraints_partitioned.get(0));
 
             auto& slackless_objective = dynamic_cast<ROL::SlacklessObjective<Real>&>(objective);
-            auto objective_simopt = ROL::dynamicPtrCast<ROL::Objective_SimOpt<Real>>(slackless_objective.getObjective());
+            auto objective_simopt = ROL::dynamicPtrCast<ROL::Objective_SimOpt<Real>>(slackless_objective.obj_);
 
             auto design_sim_ctl = (dynamic_cast<const ROL::PartitionedVector<Real>&>(design_variables)).get(0);
             auto dual_equality_partitioned = dynamic_cast<const ROL::PartitionedVector<Real>&>(dual_equality);
@@ -1071,11 +1083,11 @@ void PrimalDualActiveSetStep<Real>::compute(
 
     // POWER METHOD to find largest??
     // https://scicomp.stackexchange.com/questions/10321/largest-negative-eigenvalue
+    Real identity_factor = std::min(algo_state.gnorm * algo_state.gnorm, 0.25) * 100.0;    //const Real identity_factor_ = std::min(std::pow(algo_state.gnorm, 1.5), 0.25) * 100.0;//1000.0;
     //const Real identity_factor_ = 10.0;
     //const Real identity_factor_ = std::sqrt(algo_state.gnorm) * 3.0;
     //const Real identity_factor_ = 1.0;//algo_state.gnorm * 3.0;
     //const Real identity_factor_ = 0.0;//std::min(algo_state.gnorm * algo_state.gnorm, 0.25) * 1000.0;
-    Real identity_factor = std::min(algo_state.gnorm * algo_state.gnorm, 0.25) * 100.0;    //const Real identity_factor_ = std::min(std::pow(algo_state.gnorm, 1.5), 0.25) * 100.0;//1000.0;
     //const Real identity_factor_ = std::min(std::pow(algo_state.gnorm, 1.5), 0.25) * 1000.0;//1000.0;
     //const Real identity_factor = std::min(std::pow(algo_state.gnorm, 1.0), 0.25) * 100.0;//1000.0;
     //const Real identity_factor_ = std::min(algo_state.gnorm, 0.25) * 300.0;//1000.0;
@@ -1091,30 +1103,18 @@ void PrimalDualActiveSetStep<Real>::compute(
     //identity_factor = std::min(std::pow(algo_state.gnorm, 1.0), 25.0) * 1000.0;//1000.0;
     //identity_factor = 0.0;
     //Real identity_factor = std::min(std::pow(algo_state.gnorm, 2.0), 25.0) * 1.0;//1000.0;
-    //if (!is_full_space_) identity_factor = 0.0;
-    //if (is_full_space_) identity_factor /= 10.0;
+
     if (DO_BFGS_INCREASES_IDENTITY && d_force_use_bfgs) {
         identity_factor *= 10;
     }
     if (is_full_space_) {
         identity_factor_ = identity_factor;//std::max(identity_factor, max_eig_estimate_);
-        identity_factor_ = std::max(identity_factor, 1e-4);//std::max(identity_factor, max_eig_estimate_);
+        identity_factor_ = std::max(identity_factor, 1e-2);//std::max(identity_factor, max_eig_estimate_);
     } else {
         identity_factor_ = identity_factor;
         identity_factor_ = std::max(identity_factor, 1e-4);//std::max(identity_factor, max_eig_estimate_);
-        //identity_factor_ = 0;
     }
-    //identity_factor_ = 0;
-    //identity_factor_ = 0;
-    //if (!is_full_space_) identity_factor /= 10.0;
-    //if (useSecantHessVec_) identity_factor_ = 0.0;
-    //identity_factor_ = 1000;
-    //if (algo_state.iter > 50) {
-    //    identity_factor_ = 100;
-    //}
-    //if (algo_state.iter > 100) {
-    //    identity_factor_ = 10;
-    //}
+
     pcout << "identity_factor = " << identity_factor << std::endl;
     pcout << "identity_factor_ + max_eig_estimate_ = " << identity_factor_ << std::endl;
 
@@ -1124,15 +1124,21 @@ void PrimalDualActiveSetStep<Real>::compute(
 			return std::abs(x);
 		}
 	}; // class SetNonZeroToOne
+
+    // Set the old active and inactive sets
     old_active_set->set(*active_set);
     old_inactive_set->set(*inactive_set);
 
+    // Set the des_plus_dual vector to the new design variables (For active set prediction)
 	des_plus_dual_->set(*new_design_variables_);    // des_plus_dual = initial_desvar
+    // Add the dual inequality to the des_plus_dual vector
 	des_plus_dual_->axpy(positive_scale,*(dual_inequality_));
 
+    // set the active and inactive entries to one for *active_set and *inactive_set
     setActiveEntriesToOne(bound_constraints, *active_set, *des_plus_dual_, bound_constraint_tolerance);
     setInactiveEntriesToOne(bound_constraints, *inactive_set, *des_plus_dual_, bound_constraint_tolerance);
 
+    // Compute the changing set
     changing_set->set(*active_set);
     changing_set->axpy(-1, *old_active_set);
     changing_set->applyUnary(Abs());
@@ -1148,6 +1154,7 @@ void PrimalDualActiveSetStep<Real>::compute(
         changing_set_count->print(std::cout);
     }
 
+    // Main PDAS loop (since maxit_ is set to 1, this will only run once, so it is actually not a loop)
     for ( iter_PDAS_ = 0; iter_PDAS_ < maxit_; iter_PDAS_++ ) {
 
         /********************************************************************/
@@ -1159,11 +1166,13 @@ void PrimalDualActiveSetStep<Real>::compute(
         // des_plus_dual = initial_desvar + c*dualvar, note that papers would usually divide by scale_ instead of multiply
         des_plus_dual_->axpy(positive_scale,*(dual_inequality_));
 
+        // set the active entries to zero for projected_design_plus_dual
         auto projected_design_plus_dual = des_plus_dual_->clone();
         projected_design_plus_dual->set(*des_plus_dual_);
         bound_constraints.pruneActive( *projected_design_plus_dual, *des_plus_dual_, bound_constraint_tolerance);
+        
+        // If all the bounded constraints are estimated to be active,
         if (projected_design_plus_dual->norm() < 1e-14) {
-        //if (getCtlOpt(*projected_design_plus_dual)->norm() < 1e-14) {
             // If all the bounded constraints are estimated to be active,
             // rotate between the indices of the active constraints.
 
@@ -1184,13 +1193,48 @@ void PrimalDualActiveSetStep<Real>::compute(
             index_to_project_interior++;
         }
 
+        // Experiment with manually turning on active entries
+        std::cout << "Experiment with manually turning on active entries" << std::endl;
+        printDesignDual("Before manually turning on active entries", *new_design_variables_, bound_constraints, *dual_inequality_, *des_plus_dual_, *new_dual_equality);
+        bool experiment_with_manually_turn_on_active_entries = false;
+        int number_of_active_entries_to_turn_on = 0;
+        if (experiment_with_manually_turn_on_active_entries && iter_PDAS_ == 0 && algo_state.iter == 0) {
+            auto control_dpd = getCtlOpt(*des_plus_dual_);
+            const auto control_lower_bound = getCtlOpt(*bound_constraints.getLowerBound());
+            const auto control_upper_bound = getCtlOpt(*bound_constraints.getUpperBound());
+            const double offset = 0.00001;
+
+            for (int i = 0; i < number_of_active_entries_to_turn_on; ++i) {
+                const auto lower_bound_value = get_value(i, *control_lower_bound);
+                const auto upper_bound_value = get_value(i, *control_upper_bound);
+                if (!lower_bound_value.has_value() || !upper_bound_value.has_value()){
+                continue;
+                }
+                const auto middle_value = (*lower_bound_value + *upper_bound_value) / 2.0;
+                if (middle_value >= 0.0) {
+                    set_value(i, *upper_bound_value + offset, *control_dpd);
+                } else {
+                    set_value(i, *lower_bound_value - offset, *control_dpd);
+                }
+            }
+            printDesignDual("After manually turning on active entries", *new_design_variables_, bound_constraints, *dual_inequality_, *des_plus_dual_, *new_dual_equality);
+        }
+        
+        auto temp_design = des_plus_dual_->clone();
+        temp_design->setScalar(Real(1));
+        bound_constraints.pruneInactive(*temp_design, *des_plus_dual_, bound_constraint_tolerance);
+
+        // set the active entries to one for active_indices_one
         auto active_indices_one = des_plus_dual_->clone();
         setActiveEntriesToOne(bound_constraints, *active_indices_one, *des_plus_dual_ , bound_constraint_tolerance);
 
         printDesignDual("Before KKT iteration", *new_design_variables_, bound_constraints, *dual_inequality_, *des_plus_dual_, *new_dual_equality);
 
+        // Set up the objective and constraint types for the RHS computation
         const int objective_type = 2; // 0 = nonlinear, 1 = linear, 2 = quadratic
         const int constraint_type = 1; // 0 = nonlinear, 1 = linear
+
+        // Compute the RHS of the PDAS system, return rhs_partitioned
         compute_PDAS_rhs(
             design_variables,
             *new_design_variables_,
@@ -1209,20 +1253,23 @@ void PrimalDualActiveSetStep<Real>::compute(
 
         pcout << "RHS norm: " << rhs_partitioned->norm() << std::endl;
 
+        // If the RHS norm is less than the tolerance, the problem is converged
         if (rhs_partitioned->norm() < gtol_*algo_state.gnorm) {
             flag_PDAS_ = 0;
             pcout << "QP problem converged because RHS norm < 1e-4 * gnorm..." << std::endl;
             break;
         }
+
+        // Set the search direction to the RHS
         search_partitioned->set(*rhs_partitioned);
 
-        // Initialize Hessian and preconditioner
+        pcout << "Building PDAS KKT system..." << std::endl;
+        // Initialize Hessian
         const ROL::Ptr<ROL::Objective<Real> >       objective_ptr           = ROL::makePtrFromRef(objective);
         const ROL::Ptr<ROL::Constraint<Real> >      equality_constraint_ptr = ROL::makePtrFromRef(equality_constraints);
         const ROL::Ptr<ROL::BoundConstraint<Real> > bound_constraint_ptr    = ROL::makePtrFromRef(bound_constraints);
         const ROL::Ptr<const Vector >    old_design_var_ptr      = ROL::makePtrFromRef(design_variables);
         const VectorPtr    old_dual_equality_ptr   = ROL::makePtrFromRef(*old_dual_equality);
-        pcout << "Building PDAS KKT system..." << std::endl;
         ROL::Ptr<ROL::LinearOperator<Real> > hessian = ROL::makePtr<PDAS_KKT_System<Real>>(objective_ptr,
                                                                                            equality_constraint_ptr, bound_constraint_ptr,
                                                                                            old_design_var_ptr, old_dual_equality_ptr,
@@ -1230,6 +1277,8 @@ void PrimalDualActiveSetStep<Real>::compute(
                                                                                            identity_factor_, bound_constraint_tolerance,
                                                                                            //objective_secant_, useSecantHessVec_);
                                                                                            lagrangian_secant_, useSecantHessVec_);
+        
+        // Initialize the preconditioner
         ROL::Ptr<ROL::LinearOperator<Real> > precond = ROL::makePtr<Identity_Preconditioner<Real>>();
 
 
@@ -1240,10 +1289,12 @@ void PrimalDualActiveSetStep<Real>::compute(
             const ROL::Ptr<ROL::Constraint_Partitioned<Real> >  equality_constraint_partitioned_ptr = ROL::dynamicPtrCast<ROL::Constraint_Partitioned<Real>>(equality_constraint_ptr);
             const ROL::Ptr<ROL::Constraint<Real> >  state_constraints_ptr = equality_constraint_partitioned_ptr->get(0);
 
+            // Build the dual vectors
             pcout << "Build dual vectors..." << std::endl;
             const ROL::Ptr<ROL::PartitionedVector<Real> >  old_dual_equality_partitioned_ptr = ROL::dynamicPtrCast<ROL::PartitionedVector<Real>>(old_dual_equality_ptr);
             const ROL::Ptr<const Vector>   dual_state_ptr = old_dual_equality_partitioned_ptr->get(0);
 
+            // Build the other dual equality vectors
             const unsigned int n_dual_vecs = old_dual_equality_partitioned_ptr->numVectors();
             std::vector<VectorPtr> other_dual_equality_vectors(n_dual_vecs-1);
             for (unsigned int i_vec = 1; i_vec < n_dual_vecs; ++i_vec) {
@@ -1251,14 +1302,12 @@ void PrimalDualActiveSetStep<Real>::compute(
             }
             other_dual_equality_partitioned_ptr = ROL::makePtr<ROL::PartitionedVector<Real>>(other_dual_equality_vectors);
 
+            // Build the remaining constraints
             pcout << "Build constraints..." << std::endl;
-            // Get remaining constraints
             const unsigned int n_equality_constraints = n_dual_vecs;
             std::vector<ROL::Ptr<ROL::Constraint<Real> >> remaining_equality_constraints(n_equality_constraints-1);
-            std::vector<bool> remaining_is_inequality(n_equality_constraints-1);
             for (unsigned int i = 1; i < n_equality_constraints; ++i) {
                 remaining_equality_constraints[i-1] = equality_constraint_partitioned_ptr->get(i);
-                //remaining_is_inequality[i-1] = equality_constraint_partitioned_ptr->isInequality_[i];
             }
             // *************************
             // BIG ASSUMPTION:
@@ -1268,20 +1317,16 @@ void PrimalDualActiveSetStep<Real>::compute(
             //   we would write it as 0.5-eps < volume constraint < 0.5+eps 
             // This assumption is necessary because we do not have access to equality_constraint_partitioned_ptr->isInequality_, since it is a private function.
             // *************************
-            //other_equality_constraints_ptr = ROL::makePtr<ROL::Constraint_Partitioned<Real>>(remaining_equality_constraints, remaining_is_inequality);
             other_equality_constraints_ptr = ROL::makePtr<ROL::Constraint_Partitioned<Real>>(remaining_equality_constraints, true);
 
+            // Specifically for the exact reduced hessian
+            auto& slackless_objective = dynamic_cast<ROL::SlacklessObjective<Real>&>(objective);
+            auto objective_simopt = ROL::dynamicPtrCast<ROL::Objective_SimOpt<Real>>(slackless_objective.obj_);
 
-            //auto &slackless_objective = dynamic_cast<ROL::SlacklessObjective<Real> &>(*objective_ptr);
-            //auto &objective_simopt = dynamic_cast<ROL::Objective_SimOpt<Real> &>(*(slackless_objective.getObjective()));
             pcout << "Build PDAS_P24_Constrained_Preconditioner..." << std::endl;
-            const bool use_second_order_terms = false;
-            // const bool use_approximate_preconditioner = DO_USE_APPROXIMATE_PRECONDITIONER;
-            const std::string pname = parlist_.sublist("Full Space").get("Preconditioner", "P2A");
-            const bool use_approximate_preconditioner = (pname == "P2A");
             precond = ROL::makePtr<PDAS_P24_Constrained_Preconditioner<Real>>(
                 old_design_var_ptr,
-                //ROL::makePtrFromRef(objective_simopt),
+                objective_simopt,
                 state_constraints_ptr,
                 dual_state_ptr,
                 other_equality_constraints_ptr,
@@ -1290,7 +1335,7 @@ void PrimalDualActiveSetStep<Real>::compute(
                 old_dual_inequality_,
                 des_plus_dual_,
                 bound_constraint_tolerance,
-                objective_secant_,
+                lagrangian_secant_,
                 use_second_order_terms,
                 use_approximate_preconditioner
                 );
@@ -1299,9 +1344,8 @@ void PrimalDualActiveSetStep<Real>::compute(
         pcout << "old_design_variables norm " << design_variables.norm() << std::endl;
         pcout << "new_design_variables_ norm " << new_design_variables_->norm() << std::endl;
 
+        // Set up the Krylov solver
         int iter_Krylov_this_iteration = 0;
-
-        //const bool use_dealii_linear_solver = false;
         const bool use_dealii_linear_solver = true;
         if (use_dealii_linear_solver) {
             Dealii_LinearOperator_From_ROL_LinearOperator dealii_hessian(hessian);
@@ -1309,6 +1353,7 @@ void PrimalDualActiveSetStep<Real>::compute(
             dealiiSolverVectorWrappingROL<Real> dealii_rhs(rhs_partitioned);
             dealiiSolverVectorWrappingROL<Real> dealii_search(search_partitioned);
             pcout << "right before gmres.run " << std::endl;
+            // Solve the KKT system
             std::vector<double> linear_residuals = solve_linear (dealii_hessian, dealii_rhs, dealii_search, dealii_precond);
             pcout << "Solving the KKT system took " << linear_residuals.size() << " iterations "
                 << " to achieve a residual of " << linear_residuals.back() << std::endl;
@@ -1321,6 +1366,8 @@ void PrimalDualActiveSetStep<Real>::compute(
             residual_Krylov_= gmres.run(*search_partitioned,*hessian,*rhs_partitioned,*precond,iter_Krylov_this_iteration,flag_Krylov_);
             pcout << "right after gmres.run " << std::endl;
         }
+
+        // Print the KKT system
         bool print_KKT = (algo_state.iter == -1);
         if (print_KKT) {
             dealii::LinearAlgebra::distributed::Vector<double> x_dealii(search_partitioned->dimension());
@@ -1333,21 +1380,28 @@ void PrimalDualActiveSetStep<Real>::compute(
             printKktSystem(*rhs_partitioned, *hessian, *precond);
         }
 
+        // Update the total number of Krylov iterations
         iter_Krylov_ += iter_Krylov_this_iteration;
 
+        // Restore the seach direction which are eliminated in the symmetrization step
         if (SYMMETRIZE_MATRIX_) {
+            // Keep solved delta_z_A; restore delta_z_I = -z_I.
             rhs_dual_inequality_temp->set(*dual_inequality_);
             bound_constraints.pruneActive(*rhs_dual_inequality_temp, *des_plus_dual_, bound_constraint_tolerance);
-
+        
             bound_constraints.pruneInactive(*search_dual_inequality, *des_plus_dual_, bound_constraint_tolerance);
             search_dual_inequality->axpy(-one, *rhs_dual_inequality_temp);
-
+        
+            // Keep solved delta_x_I; enforce delta_x_A = bound_A - x_A.
+            // FGMRES solves to a finite tolerance
+            // However, the required value is already available directly, so we override the FGMRES solution
             auto search_design_temp = rhs_dual_inequality->clone();
             search_design_temp->set(*rhs_dual_inequality);
             bound_constraints.pruneInactive(*search_design_temp, *des_plus_dual_, bound_constraint_tolerance);
             bound_constraints.pruneActive(*search_design, *des_plus_dual_, bound_constraint_tolerance);
             search_design->axpy(one, *search_design_temp);
         }
+
         pcout << "QP Search direction: " << std::endl;
         printSearchDirection("Search", *search_design, *search_dual_equality, *search_dual_inequality);
 
@@ -1414,8 +1468,10 @@ void PrimalDualActiveSetStep<Real>::compute(
             // dual_inequality_->axpy(steplength, *search_dual_inequality);
             pcout << "QP Linesearch resulting in steplength of " << steplength << std::endl;
         } else {
+            // Update the design variables
             new_design_variables_->plus(*search_design);
         }
+        // Update the dual variables
         new_dual_equality_->plus(*search_dual_equality);
         dual_inequality_->plus(*search_dual_inequality);
 
@@ -1455,28 +1511,7 @@ void PrimalDualActiveSetStep<Real>::compute(
                 //dealii::LinearAlgebra::distributed::Vector<double> temp_vec(n);
                 int myrank, nrank;
                 MPI_Comm_rank(MPI_COMM_WORLD, &myrank);
-                MPI_Comm_size(MPI_COMM_WORLD, &nrank);
-                //if (!is_full_space_) {
-                //    printSearchDirection("Original Search Direction", *(search_design), *search_dual_equality, *search_dual_inequality);
-                //    printSearchDirection("Projected Search Direction", *(projected_search), *search_dual_equality, *search_dual_inequality);
-                //    for (int irank = 0; irank<nrank; ++irank) {
-                //        MPI_Barrier(MPI_COMM_WORLD);
-                //        if (irank != myrank) continue;
-
-                //        for (int i = 0; i < n; ++i) {
-                //           temp_vec[i] = *get_value(i, *projected_search);
-                //        }
-                //        std::cout<<"Projected Search Direction:"<<std::endl;
-                //        temp_vec.print(std::cout, 10);
-                //        for (int i = 0; i < n; ++i) {
-                //           temp_vec[i] = *get_value(i, *search_design);
-                //        }
-                //        std::cout<<"Non-Projected Search Direction:"<<std::endl;
-                //        temp_vec.print(std::cout, 10);
-                //    }
-                //}
-                //printSearchDirection("Original Search Direction", *(search_design), *search_dual_equality, *search_dual_inequality);
-                //printSearchDirection("Projected Search Direction", *(projected_search), *search_dual_equality, *search_dual_inequality);
+                MPI_Comm_size(MPI_COMM_WORLD, &nrank); 
 
                 const double scale = search_ratio->reduce(ROL::Elementwise::ReductionMin<Real>());
                 std::cout<< "Processor " << myrank <<  " search_direction scale: " << scale <<std::endl;
@@ -1500,53 +1535,11 @@ void PrimalDualActiveSetStep<Real>::compute(
             }
         }
 
-        //const bool DO_CHECK_ACTIVE_DUAL = true;
-        //if (DO_CHECK_ACTIVE_DUAL) {
-        //    auto old_dual_inequality = dual_inequality_->clone();
-        //    old_dual_inequality->set(*dual_inequality_);
-        //    old_dual_inequality->axpy(-one, search_dual_inequality_);
-
-
-        //    auto dual_inequality_temp = dual_inequality_->clone();
-        //    dual_inequality_temp->set(
-        //}
-
-        //quadratic_residual_->set(*(step_state->gradientVec));
-        //quadratic_residual_->plus(*rhs_design_temp);
-
-        //  // Double check that the result matches
-        //  search_direction_active_set_->zero();                                     // active_set_search_direction   = 0
-        //  search_temp_->set(*bound_constraints.getUpperBound());                    // search_tmp = upper_bound
-        //  search_temp_->axpy(-one,*new_design_variables_);                          // search_tmp = upper_bound - design_variables
-        //  desvar_tmp_->set(*search_temp_);                                          // tmp        = upper_bound - design_variables
-        //  bound_constraints.pruneUpperActive(*desvar_tmp_,*des_plus_dual_,bound_constraint_tolerance);   // tmp        = (upper_bound - (upper_bound - design_variables + c*dual_variables)) < 0 ? 0 : upper_bound - design_variables
-        //  search_temp_->axpy(-one,*desvar_tmp_);                                    // search_tmp = ACTIVE(upper_bound - design_variables)
-        //  search_direction_active_set_->plus(*search_temp_);                        // active_set_search_direction += ACTIVE(upper_bound - design_variables)
-        //  search_temp_->set(*bound_constraints.getLowerBound());                    // search_tmp = lower_bound
-        //  search_temp_->axpy(-one,*new_design_variables_);                          // search_tmp = lower_bound - design_variables
-        //  desvar_tmp_->set(*search_temp_);                                          // tmp        = lower_bound - design_variables
-        //  bound_constraints.pruneLowerActive(*desvar_tmp_,*des_plus_dual_,bound_constraint_tolerance);   // tmp        = INACTIVE(lower_bound - design_variables)
-        //  search_temp_->axpy(-one,*desvar_tmp_);                                    // search_tmp = ACTIVE(lower_bound - design_variables)
-        //  search_direction_active_set_->plus(*search_temp_);                        // active_set_search_direction += ACTIVE(lower_bound - design_variables)
-        //  if (search_direction_active_set_->norm() > 1e-10) {
-        //      pcout << " des - bound is not 0 on the active set " << search_direction_active_set_->norm() << std::endl;
-        //      pcout << "search_direction_active_set_: " << std::endl;
-        //      for (int i = 0; i < search_direction_active_set_->dimension(); ++i) {
-        //          pcout << get_value<Real>(i, *search_direction_active_set_) << std::endl;
-        //      }
-        //      std::abort();
-        //  }
-
-
         if ( rhs_partitioned->norm() < gtol_*algo_state.gnorm ) {
             flag_PDAS_ = 0;
             pcout << "QP problem converged because RHS norm < 1e-4 * gnorm..." << std::endl;
             break;
         }
-        //if ( search_partitioned.norm() < stol_*design_variables.norm() ) {
-        //    flag_PDAS_ = 2;
-        //    break;
-        //} 
 
         des_plus_dual_->set(*new_design_variables_);
         des_plus_dual_->axpy(positive_scale,*(dual_inequality_));
@@ -1562,16 +1555,20 @@ void PrimalDualActiveSetStep<Real>::compute(
         }
 
     }
+    // Update the number of PDAS iterations
     if ( iter_PDAS_ == maxit_ ) {
         flag_PDAS_ = 1;
     } else {
         iter_PDAS_++;
     }
+
+    // Restore the secant Hessian vector if it was used
     if (d_force_use_bfgs) {
         useSecantHessVec_ = oldSecantHessVec;
     }
 }
 
+// This is a dummy function that is used to update the search direction
 template<typename Real>
 void PrimalDualActiveSetStep<Real>::compute(
     Vector &search_direction_design,
@@ -1587,6 +1584,7 @@ void PrimalDualActiveSetStep<Real>::compute(
     (void) algo_state;
 }
   
+// Update function
 template<typename Real>
 void PrimalDualActiveSetStep<Real>::update(
     Vector &design_variables,
@@ -1623,6 +1621,7 @@ void PrimalDualActiveSetStep<Real>::update(
     (algo_state.iterateVec)->set(design_variables);
 }
 
+// Augmented Lagrangian class
 template<typename Real>
 class PDAS_Lagrangian: public ROL::AugmentedLagrangian<Real>
 {
@@ -1658,19 +1657,24 @@ public:
     {
         int myrank;
         MPI_Comm_rank(MPI_COMM_WORLD, &myrank);
+
+        // calculate the drag objective value and the penalty term for the equality constraints value
         Real val = ROL::AugmentedLagrangian<Real>::value(x,tol);
         if (myrank == 0) std::cout << "Penalty:  " << penaltyParameter_ << std::endl;
         if (myrank == 0) std::cout << "ROL::AugmentedLagrangian::value()  " << val << std::endl;
         des_plus_dual_->set(x);
         des_plus_dual_->axpy(positive_scale,dual_inequality);
+        // Active: xi - BOUND, Inactive: 0
         get_active_design_minus_bound(*active_des_minus_bnd, x, *des_plus_dual_, *bound_constraints_);
-        //get_active_design_minus_bound(*active_des_minus_bnd, x, x, *bound_constraints_);
+        
         val += dual_inequality.dot(*active_des_minus_bnd);
         auto temp = dual_inequality.dot(*active_des_minus_bnd);
         if (myrank == 0) {
             std::cout << " dual_inequality.dot(*active_des_minus_bnd) " << temp << std::endl;
             std::cout << " AugmentedLagrangian::value() + dual_inequality*(des-bound)" << val << std::endl;
         }
+
+        // calculate the penalty term for the bound constraints value
         val += 0.5 * penaltyParameter_ * active_des_minus_bnd->dot(*active_des_minus_bnd);
         temp = 0.5 * penaltyParameter_ * active_des_minus_bnd->dot(*active_des_minus_bnd);
         if (myrank == 0) {
@@ -1682,6 +1686,7 @@ public:
     }
     virtual void gradient( Vector &g, const Vector &x, Real &tol ) override
     {
+        // calculate the gradient of the objective function and the equality constraints
         ROL::AugmentedLagrangian<Real>::gradient( g, x, tol );
 
         auto temp_dual_inequality = dual_inequality.clone();
@@ -1693,9 +1698,9 @@ public:
         des_plus_dual_->set(x);
         des_plus_dual_->axpy(positive_scale,dual_inequality);
         get_active_design_minus_bound(*active_des_minus_bnd, x, *des_plus_dual_, *bound_constraints_);
-        //get_active_design_minus_bound(*active_des_minus_bnd, x, x, *bound_constraints_);
         temp_dual_inequality->axpy(penaltyParameter_, *active_des_minus_bnd);
-
+        
+        // add the penalty term for the bound constraints value to the gradient
         g.plus(*temp_dual_inequality);
     }
     // Reset with upated penalty parameter
@@ -1723,46 +1728,55 @@ void PrimalDualActiveSetStep<Real>::update(
     const double one = 1;
     Real tol = ROL::ROL_EPSILON<Real>();
 
-    const bool DO_DUAL_UPDATE_BEFORE_LINESEARCH = true;
-    const bool DO_SCALE_DUAL_SEARCH_STEP = false;
-    const bool DO_ZERO_MASS_LINESEARCH = true;
+    const bool DO_DUAL_UPDATE_BEFORE_LINESEARCH = true; // Whether to update the dual variables before the line search
+    const bool DO_SCALE_DUAL_SEARCH_STEP = false; // Whether to scale the dual search step
+    const bool DO_ZERO_MASS_LINESEARCH = true; // Whether to set the CFL to zero for the line search
 
     ROL::Ptr<ROL::StepState<Real> > step_state = ROL::Step<Real>::getState();
+    // Subproblem count: active-set iterations, or FGMRES iterations when maxit_ == 1.
     step_state->SPiter = (maxit_ > 1) ? iter_PDAS_ : iter_Krylov_;
     step_state->SPflag = (maxit_ > 1) ? flag_PDAS_ : flag_Krylov_;
 
-    VectorPtr dual_times_equality_jacobian = design_variables.clone(); 
+    // Workspace for (dc/dx)^T (psi, lambda).
+    VectorPtr dual_times_equality_jacobian = design_variables.clone();
 
+    // save design variables before the line search.
     VectorPtr old_design = design_variables.clone();
     old_design->set(design_variables);
-
+    
+    // Calculate the search direction from x_new.
+    // delta x = x_new - x.
     auto search_design = new_design_variables_->clone();
     search_design->set(*new_design_variables_);
     search_design->axpy(-one, design_variables);
 
+    // delta (psi, lambda) = lambda_new - lambda.
     auto search_dual_equality = new_dual_equality_->clone();
     search_dual_equality->set(*new_dual_equality_);
     search_dual_equality->axpy(-one, dual_equality);
 
+    // delta mu = mu_new - mu_old, then restore mu to mu_old for the line search.
     auto search_dual_inequality = dual_inequality_->clone();
     search_dual_inequality->set(*dual_inequality_);
     search_dual_inequality->axpy(-one, *old_dual_inequality_);
     dual_inequality_->set(*old_dual_inequality_);
 
+    // update the dual variables before the line search.
     if (DO_DUAL_UPDATE_BEFORE_LINESEARCH) {
+        // update the dual variables with the search direction.
         dual_equality.plus(*search_dual_equality);
         dual_inequality_->plus(*search_dual_inequality);
 
-        // Save current gradient as previous gradient.
-        // WARNING: NEEDS TO BE DONE AFTER DUAL UPDATE, BUT BEFORE DESIGN UPDATE
+        // calculates the gradient using this combination: old x, updated dual variables.
+        // This is for the BFGS update, as it requires the gradient with old and new x, but with dual variables fixed.
         objective.gradient(*old_gradient_,design_variables,tol);
         equality_constraints.applyAdjointJacobian(*dual_times_equality_jacobian, dual_equality, design_variables, tol);
         old_gradient_->axpy(one, *dual_times_equality_jacobian);
-        //old_gradient_->axpy(one, *dual_inequality_);
     }
 
     double old_CFL = 0.0;
     if (DO_ZERO_MASS_LINESEARCH && is_full_space_) {
+        // get to the flow constraints and set the CFL to zero (pesudo time step) for the line search.
         auto& equality_constraints_partitioned = dynamic_cast<ROL::Constraint_Partitioned<Real>&>(equality_constraints);
         auto& flow_constraints = dynamic_cast<PHiLiP::FlowConstraints<PHILIP_DIM>&>(*equality_constraints_partitioned.get(0));
         old_CFL = flow_constraints.flow_CFL_;
@@ -1774,8 +1788,10 @@ void PrimalDualActiveSetStep<Real>::update(
     int n_searches = 0;
     const int max_n_searches = 0;
     Real merit_function_value = 0.0;
+    // Calculate the penalty value.
     double penalty_value_ = get_penalty_value(algo_state.gnorm, is_full_space_);
 
+    // Construct the merit function.
     auto merit_function = ROL::makePtr<PHiLiP::PDAS_Lagrangian<Real>> (
             ROL::makePtrFromRef<ROL::Objective<Real>>(objective),
             ROL::makePtrFromRef<ROL::Constraint<Real>>(equality_constraints),
@@ -1788,16 +1804,13 @@ void PrimalDualActiveSetStep<Real>::update(
             ROL::makePtrFromRef<ROL::BoundConstraint<Real>>(bound_constraints));
     (void) merit_function;
 
-    const bool is_changed_design_variables = true;
-    merit_function->update(design_variables, is_changed_design_variables, algo_state.iter);
-    merit_function->reset(dual_equality, penalty_value_);
-    merit_function_value = merit_function->value(design_variables, tol );
+    const bool is_changed_design_variables = true; 
+    merit_function->update(design_variables, is_changed_design_variables, algo_state.iter); //Notify the merit function of the evaluation point and request an update
+    merit_function->reset(dual_equality, penalty_value_); // Set the multipliers and penalty parameter
+    merit_function_value = merit_function->value(design_variables, tol ); //Evaluate the merit function at that point
     std::cout << "old_lagrangian_value: " << merit_function_value << std::endl;
 
-    //merit_function->reset(dual_equality, penalty_value_);
-    //merit_function->reset(dual_equality, 0.0);
-    //merit_function->update(design_variables, is_changed_design_variables, algo_state.iter);
-
+    // Initialize the line search.
     auto lineSearch_ = ROL::LineSearchFactory<Real>(parlist_);
     lineSearch_->initialize(design_variables, *search_design, *(step_state->gradientVec), *merit_function, bound_constraints);
 
@@ -1809,13 +1822,15 @@ void PrimalDualActiveSetStep<Real>::update(
     printSearchDirection("Old Gradient", *(step_state->gradientVec), *search_dual_equality, *search_dual_inequality);
     while (!linesearch_success) {
 
+        // Reset the merit function and update it.
         merit_function->reset(dual_equality, penalty_value_);
         merit_function->update(design_variables, is_changed_design_variables, algo_state.iter);
         merit_function_value = merit_function->value(design_variables, tol );
-
         merit_function->gradient( *merit_function_gradient, design_variables, tol );
 
-        fold = merit_function_value;
+        fold = merit_function_value; 
+
+        // Calculate the directional derivative of the merit function with respect to the search direction.
         Real directional_derivative_step = merit_function_gradient->dot(*search_design);
         directional_derivative_step += step_state->constraintVec->dot(*search_dual_equality);
 
@@ -1844,7 +1859,8 @@ void PrimalDualActiveSetStep<Real>::update(
                          design_variables,
                          *merit_function,
                          bound_constraints);
-        //bound_constraints.activate();
+
+        // Update the number of function evaluations.
         step_state->nfval += n_linesearches;
         const int max_line_searches = parlist_.sublist("Step").sublist("Line Search").get("Function Evaluation Limit",20);
         if (n_linesearches < max_line_searches) {
@@ -1868,19 +1884,21 @@ void PrimalDualActiveSetStep<Real>::update(
                 << " Reducing penalty value from " << penalty_value_
                 << " to " << penalty_value_ * penalty_reduction
                 << std::endl;
+            // Reduce the penalty value.
             penalty_value_ = penalty_value_ * penalty_reduction;
-            //penalty_value_ = std::sqrt(penalty_value_);
 
-            //linesearch_success = true;
+            // If the number of searches is greater than the maximum number of searches, exit the line search.
             if (n_searches > max_n_searches) {
-
                 linesearch_success = true;
             }
         }
         kkt_linesearches_ += n_linesearches;
     }
+
+    // If the number of searches is greater than the maximum number of searches -> Unsuccessful line search
     if (n_searches > max_n_searches) {
         // Unsuccessful line search
+        // If the BFGS step is forced, use the backup BFGS step.
         if (d_force_use_bfgs) {
             // Unsuccessful backup BFGS
             d_force_use_bfgs = false;
@@ -1918,6 +1936,7 @@ void PrimalDualActiveSetStep<Real>::update(
                 std::cout << "Failed the linesearch with the BFGS step. Taking minimizing step of " << step_state->searchSize << std::endl;
             }
         } else {
+            // Use BFGS backup for Newton step.
             if (DO_USE_BFGS_BACKUP_FOR_NEWTON) {
                 // Unsuccessful Newton
                 std::cout << "Failed the linesearch with the Newton step. Trying again with a BFGS step" << std::endl;
@@ -1929,10 +1948,9 @@ void PrimalDualActiveSetStep<Real>::update(
                 }
                 search_dual_equality->scale(step_state->searchSize);
                 search_dual_inequality->scale(step_state->searchSize);
-            } else {
+            } else { // Not fail line search handling, just take the Newton step.
                 std::cout << "Failed the linesearch with the Newton step. Taking Newton step" << std::endl;
                 d_force_use_bfgs = false;
-                //step_state->searchSize = 1.0;
                 lineSearch_->setMaxitUpdate(step_state->searchSize, merit_function_value, fold);
             }
         }
@@ -1945,6 +1963,7 @@ void PrimalDualActiveSetStep<Real>::update(
         }
     }
 
+    // Restore the CFL for the flow constraints.
     if (DO_ZERO_MASS_LINESEARCH && is_full_space_) {
         auto& equality_constraints_partitioned = dynamic_cast<ROL::Constraint_Partitioned<Real>&>(equality_constraints);
         auto& flow_constraints = dynamic_cast<PHiLiP::FlowConstraints<PHILIP_DIM>&>(*equality_constraints_partitioned.get(0));
@@ -1954,6 +1973,8 @@ void PrimalDualActiveSetStep<Real>::update(
     auto s_design = dynamic_cast<ROL::PartitionedVector<Real>&>(*search_design).get(0);
     auto s_slack  = dynamic_cast<ROL::PartitionedVector<Real>&>(*search_design).get(1);
     //s_design->scale(step_state->searchSize);
+
+    // Scale the search direction by the step size.
     search_design->scale(step_state->searchSize);
     if (DO_SCALE_DUAL_SEARCH_STEP) {
         search_dual_equality->scale(step_state->searchSize);
@@ -1964,12 +1985,14 @@ void PrimalDualActiveSetStep<Real>::update(
     pcout << "search_dual_equality.norm() " << search_dual_equality->norm() << std::endl;
     pcout << "search_dual_inequality.norm() " << search_dual_inequality->norm() << std::endl;
 
+    // Project the design variables to be feasible.
     if ( bound_constraints.isActivated() && DO_PROJECT_DESIGN_FEASIBLE_IN_UPDATE) {
         search_design->plus(design_variables);
         bound_constraints.project(*search_design);
         search_design->axpy(static_cast<Real>(-1),design_variables);
     }
 
+    // Update the dual variables after the line search if not done before.
     if (!DO_DUAL_UPDATE_BEFORE_LINESEARCH) {
         dual_equality.plus(*search_dual_equality);
         dual_inequality_->plus(*search_dual_inequality);
@@ -1980,6 +2003,8 @@ void PrimalDualActiveSetStep<Real>::update(
         old_gradient_->axpy(one, *dual_times_equality_jacobian);
         //old_gradient_->axpy(one, *dual_inequality_);
     }
+
+    // print the design and dual variables before and after the line search.
     des_plus_dual_->set(design_variables);
     des_plus_dual_->axpy(positive_scale,*(dual_inequality_));
     printDesignDual("After linesearch 1", design_variables, bound_constraints, *dual_inequality_, *des_plus_dual_, dual_equality);
@@ -1991,12 +2016,12 @@ void PrimalDualActiveSetStep<Real>::update(
     pcout << "Nonlinear Search direction: " << std::endl;
     printSearchDirection("After Line Search", *search_design, *search_dual_equality, *search_dual_inequality);
 
-    //merit_function->reset(dual_equality, 0.0);
+    // Update the merit function and calculate the new merit function value.
     merit_function->update(design_variables, is_changed_design_variables, algo_state.iter);
     merit_function_value = merit_function->value(design_variables, tol );
     pcout << "new_lagrangian_value: " << merit_function_value << std::endl;
 
-    //design_variables.plus(*search_design);
+    // checks bound feasibility, records the step size, increments the iteration counter
     const bool localFeasible = bound_constraints.isFeasible(design_variables);
     MPI_Allreduce(&localFeasible, &feasible_, 1, MPI::BOOL, MPI::LAND, MPI_COMM_WORLD);
     algo_state.snorm = search_design->norm();
@@ -2007,7 +2032,6 @@ void PrimalDualActiveSetStep<Real>::update(
         algo_state.snorm = 1e99;
     }
     
-
     // Update objective
     objective.update(design_variables,true,90000+algo_state.iter);
     algo_state.value = objective.value(design_variables,tol);
@@ -2017,25 +2041,28 @@ void PrimalDualActiveSetStep<Real>::update(
     equality_constraints.update(design_variables,true,algo_state.iter);
     equality_constraints.value(*(step_state->constraintVec),design_variables,tol);
 
+
     if (is_full_space_) {
+        // get the flow constraints
         ROL::Constraint_Partitioned<Real> &equality_constraints_partitioned = dynamic_cast<ROL::Constraint_Partitioned<Real>&>(equality_constraints);
         PHiLiP::FlowConstraints<PHILIP_DIM> &flow_constraints = dynamic_cast<PHiLiP::FlowConstraints<PHILIP_DIM>&>(*equality_constraints_partitioned.get(0));
         VectorPtr input_design_sim_ctl = (dynamic_cast<ROL::PartitionedVector<Real>&>(design_variables)).get(0);
         VectorPtr input_design_simulation = (dynamic_cast<ROL::Vector_SimOpt<Real>&>(*input_design_sim_ctl)).get_1();
         VectorPtr input_design_control    = (dynamic_cast<ROL::Vector_SimOpt<Real>&>(*input_design_sim_ctl)).get_2();
+        // evaluate the flow constraints l2 norm
         flowcnorm_ = flow_constraints.dg_l2_norm(*input_design_simulation, *input_design_control);
         //flowcnorm_ = dynamic_cast<ROL::PartitionedVector<Real>&>(*(step_state->constraintVec)).get(0)->norm();
+        // if the flow constraints are not satisfied, solve the flow constraints.
         if (flowcnorm_ > 1e-7) {
             flow_constraints.solve( *((dynamic_cast<ROL::PartitionedVector<Real>&>(*(step_state->constraintVec))).get(0)),
                                     *input_design_simulation,
                                     *input_design_control,
                                     flowcnorm_);
         }
-
     } else {
         flowcnorm_ = tol;
     }
-
+    // Recomputes slacks from potentially nonlinear constraints
     if (DO_EVALUATE_NONLINEAR_SLACKS) {
 
         ROL::PartitionedVector<Real>& design_partitioned  = dynamic_cast<ROL::PartitionedVector<Real>&>(design_variables);
@@ -2065,6 +2092,8 @@ void PrimalDualActiveSetStep<Real>::update(
         bound_constraints.project(design_variables);
         design->set(*current_design);
     }
+
+    // Evaluate the constraints.
     equality_constraints.value(*(step_state->constraintVec),design_variables,tol);
 
     // Evaluate constraint norm
@@ -2082,15 +2111,18 @@ void PrimalDualActiveSetStep<Real>::update(
     }
     algo_state.cnorm = ecnorm_;
 
+    // Evaluate the how active constraints violate the bounds.
     auto active_set_des_min_bnd = design_variables.clone();
     get_active_design_minus_bound(*active_set_des_min_bnd, design_variables, design_variables, bound_constraints);
-    icnorm_ = active_set_des_min_bnd->norm();
+    icnorm_ = active_set_des_min_bnd->norm(); 
     algo_state.cnorm += icnorm_;
     algo_state.ncval++;
 
+    // Update the design and dual variables.
     des_plus_dual_->set(design_variables);
     des_plus_dual_->axpy(positive_scale,*(dual_inequality_));
 
+    // Allocate the right-hand side of the KKT system.
     VectorPtr rhs_design = design_variables.clone();
     VectorPtr rhs_dual_equality = dual_equality.clone();
     VectorPtr rhs_dual_inequality = design_variables.clone();
@@ -2104,12 +2136,14 @@ void PrimalDualActiveSetStep<Real>::update(
     const int objective_type = 0; // 0 = nonlinear, 1 = linear, 2 = quadratic
     const int constraint_type = 0; // 0 = nonlinear, 1 = linear
 
+    // Set the CFL to zero for the flow constraints.
     if (is_full_space_) {
         auto& equality_constraints_partitioned = dynamic_cast<ROL::Constraint_Partitioned<Real>&>(equality_constraints);
         auto& flow_constraints = dynamic_cast<PHiLiP::FlowConstraints<PHILIP_DIM>&>(*equality_constraints_partitioned.get(0));
         old_CFL = flow_constraints.flow_CFL_;
         flow_constraints.flow_CFL_ = 0.0;
     }
+    // Compute the right-hand side of the KKT system to evaluate the optimality conditions.
     compute_PDAS_rhs(
         design_variables,
         design_variables,
@@ -2127,6 +2161,7 @@ void PrimalDualActiveSetStep<Real>::update(
         useSecantHessVec_);
     printSearchDirection("RHS", *rhs_design, *rhs_dual_equality, *rhs_dual_inequality);
 
+    // Count the number of active constraints.
     {
         class SetNonZeroToOne : public ROL::Elementwise::UnaryFunction<Real> {
         public:
@@ -2144,14 +2179,17 @@ void PrimalDualActiveSetStep<Real>::update(
         n_active_ = std::round(difference_norm * difference_norm);
     }
 
+    // Restore the CFL for the flow constraints.
     if (is_full_space_) {
         auto& equality_constraints_partitioned = dynamic_cast<ROL::Constraint_Partitioned<Real>&>(equality_constraints);
         auto& flow_constraints = dynamic_cast<PHiLiP::FlowConstraints<PHILIP_DIM>&>(*equality_constraints_partitioned.get(0));
         flow_constraints.flow_CFL_ = old_CFL;
     }
 
+    // Calculate the norm of the right-hand side of the KKT system.
     algo_state.gnorm = rhs_partitioned->norm();
 
+    // Update the CFL for the flow constraints.
     if (is_full_space_) {
         ROL::Constraint_Partitioned<Real> &equality_constraints_partitioned = dynamic_cast<ROL::Constraint_Partitioned<Real>&>(equality_constraints);
         PHiLiP::FlowConstraints<PHILIP_DIM> &flow_constraints = dynamic_cast<PHiLiP::FlowConstraints<PHILIP_DIM>&>(*equality_constraints_partitioned.get(0));
@@ -2168,14 +2206,16 @@ void PrimalDualActiveSetStep<Real>::update(
     }
 
     // Update Secant
-    // Let gradientVec be the gradient of the Lagrangian.
+    // Compute the new Lagrangian gradient
     objective.gradient(*(step_state->gradientVec),design_variables,tol);
     equality_constraints.applyAdjointJacobian(*dual_times_equality_jacobian, dual_equality, design_variables, tol);
     step_state->gradientVec->axpy(one, *dual_times_equality_jacobian);
-    //step_state->gradientVec->axpy(one, *dual_inequality_);
 
+    // Print the old and new Lagrangian gradient.
     printSearchDirection("Old Gradient", *(old_gradient_), *search_dual_equality, *search_dual_inequality);
     printSearchDirection("Gradient", *(step_state->gradientVec), *search_dual_equality, *search_dual_inequality);
+    
+    // Update the Lagrangian secant.
     if ( lagrangian_secant_ != ROL::nullPtr && !d_force_use_bfgs) {
         search_design->set(design_variables);
         search_design->axpy(-one, *old_design);
@@ -2226,10 +2266,13 @@ void PrimalDualActiveSetStep<Real>::update(
 
     algo_state.ngrad++;
 
+    // Update the iterate and Lagrange multiplier vectors to ROL::StepState
     (algo_state.iterateVec)->set(design_variables);
     (algo_state.lagmultVec)->set(dual_equality);
 
+    // Update the old and new dual inequality.
     old_dual_inequality_->set(*dual_inequality_);
+    // Update the new design variables.
     new_design_variables_->set(design_variables);
 
     int comm_size;

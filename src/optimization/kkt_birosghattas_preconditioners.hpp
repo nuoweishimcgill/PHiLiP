@@ -76,6 +76,7 @@ public:
             (void) error_precond2;
         }
     }
+    // Destructor.
     ~BirosGhattasPreconditioner()
     {
         if (use_approximate_preconditioner_) {
@@ -84,7 +85,7 @@ public:
         }
     };
 
-    /// Application of KKT preconditionner on vector src outputted into dst.
+    /// Application of KKT preconditionner on vector src outputted into dst. Will be overridden by the derived classes.
     virtual void vmult (dealiiSolverVectorWrappingROL<Real>       &dst,
                 const dealiiSolverVectorWrappingROL<Real> &src) const
     {
@@ -93,7 +94,7 @@ public:
     }
 
     /// Application of transposed KKT preconditioner on vector src outputted into dst.
-    /** Same as vmult since this KKT preconditioner is symmetric.
+    /** Same as vmult since this KKT preconditioner is symmetric. Will be overridden by the derived classes.
      */
     virtual void Tvmult (dealiiSolverVectorWrappingROL<Real>       &dst,
                  const dealiiSolverVectorWrappingROL<Real> &src) const
@@ -118,6 +119,7 @@ class BirosGhattasConstrainedPreconditioner : public BirosGhattasPreconditioner<
         : BirosGhattasPreconditioner<Real>(objective, state_constraints, design_variables, state_lagrange_mult, secant, use_approximate_preconditioner)
     { }
 };
+
 
 /// P2 preconditioner from Biros & Ghattas 2005.
 /** Second order terms of the Lagrangian Hessian are ignored
@@ -200,26 +202,33 @@ public:
         const ROL::Ptr<const ROL::Vector<Real>> src_2 = src_design_split.get_2();
         const ROL::Ptr<const ROL::Vector<Real>> src_3 = src_split.get_2();
 
+        ///////////// dst_3 /////////////
+        // rhs_1 = src_1. clone() copies the entries.
         ROL::Ptr<ROL::Vector<Real>> rhs_1 = src_1->clone();
         ROL::Ptr<ROL::Vector<Real>> rhs_2 = src_2->clone();
         ROL::Ptr<ROL::Vector<Real>> rhs_3 = src_3->clone();
+        // dst_3 = Ru^{-T} src_1. P2 does not apply the flow-flow Hessian here.
         if (use_approximate_preconditioner_) {
             equal_constraints_->applyInverseAdjointJacobianPreconditioner_1(*dst_3, *rhs_1, *simulation_variables_, *control_variables_, tol);
         } else {
             equal_constraints_->applyInverseAdjointJacobian_1(*dst_3, *rhs_1, *simulation_variables_, *control_variables_, tol);
         }
 
+        ///////////// dst_2 /////////////
+        // rhs_2 = src_2 - Ra^T Ru^{-T} src_1.
         equal_constraints_->applyAdjointJacobian_2(*rhs_2, *dst_3, *simulation_variables_, *control_variables_, tol);
         rhs_2->scale(-1.0);
         rhs_2->plus(*src_2);
-        // Need to apply Hessian inverse on dst_2
+        // dst_2 = Hred^{-1} rhs_2. The secant is the only second-order term P2 keeps.
         secant_->applyH( *dst_2, *rhs_2);
-        // Identity
-        //dst_2->set(*rhs_2);
 
+
+        ///////////// dst_1 /////////////
+        // rhs_3 = src_3 - Ra dst_2.
         equal_constraints_->applyJacobian_2(*rhs_3, *dst_2, *simulation_variables_, *control_variables_, tol);
         rhs_3->scale(-1.0);
         rhs_3->plus(*src_3);
+        // dst_1 = Ru^{-1} (src_3 - Ra dst_2).
         if (use_approximate_preconditioner_) {
             equal_constraints_->applyInverseJacobianPreconditioner_1(*dst_1, *rhs_3, *simulation_variables_, *control_variables_, tol);
         } else {
@@ -319,63 +328,90 @@ public:
         ROL::Ptr<ROL::Vector<Real>> y_2 = src_2->clone();
         ROL::Ptr<ROL::Vector<Real>> y_3 = src_3->clone();
 
-        y_1->set(*src_3);
+        ///////////// y_1 /////////////
+        y_1->set(*src_3); // Write the source vector 3 to y_1.
 
-        auto Asinv_y_1 = y_1->clone();
+        ///////////// y_3 /////////////
+        // Obtain the inverse of the Jacobian of the constraints applied to y_1. Math: Ru^(-1) * y_1.
+        auto Asinv_y_1 = y_1->clone(); 
         auto temp_1 = y_1->clone();
         if (use_approximate_preconditioner_) {
             equal_constraints_->applyInverseJacobianPreconditioner_1(*Asinv_y_1, *y_1, *simulation_variables_, *control_variables_, tol);
         } else {
             equal_constraints_->applyInverseJacobian_1(*Asinv_y_1, *y_1, *simulation_variables_, *control_variables_, tol);
         }
-
+        // y_3 = src_1
         y_3->set(*src_1);
+        // temp_1 = Lambda Ruu * Ru^-1 y_1
         equal_constraints_->applyAdjointHessian_11 (*temp_1, *lagrange_mult_, *Asinv_y_1, *simulation_variables_, *control_variables_, tol);
-        y_3->axpy(-1.0, *temp_1);
+        y_3->axpy(-1.0, *temp_1); // Math: y_3 = src_1 - Lambda Ruu * Ru^-1 y_1.
+        // temp_1 = Fuu * Ru^-1 y_1.
         objective_->hessVec_11(*temp_1, *Asinv_y_1, *simulation_variables_, *control_variables_, tol);
-        y_3->axpy(-1.0, *temp_1);
+        y_3->axpy(-1.0, *temp_1); // Math: y_3 = src_1 - Lambda Ruu * Ru^-1 y_1 - Fuu * Ru^-1 y_1.
 
+        ///////////// y_2 /////////////
+        // Ru^(-T) y_3
         auto AsTinv_y_3 = y_3->clone();
         if (use_approximate_preconditioner_) {
             equal_constraints_->applyInverseAdjointJacobianPreconditioner_1(*AsTinv_y_3, *y_3, *simulation_variables_, *control_variables_, tol);
         } else {
             equal_constraints_->applyInverseAdjointJacobian_1(*AsTinv_y_3, *y_3, *simulation_variables_, *control_variables_, tol);
         }
+        // y_2 = Ra^T Ru^(-T) y_3
         equal_constraints_->applyAdjointJacobian_2(*y_2, *AsTinv_y_3, *simulation_variables_, *control_variables_, tol);
-        y_2->scale(-1.0);
-        y_2->plus(*src_2);
+        y_2->scale(-1.0); // y_2 = - Ra^T Ru^(-T) y_3
+        y_2->plus(*src_2); // y_2 = - Ra^T Ru^(-T) y_3 + src_2
 
+        // temp_2 = Rau * Ru^-1 y_1
         auto temp_2 = y_2->clone();
         equal_constraints_->applyAdjointHessian_12(*temp_2, *lagrange_mult_, *Asinv_y_1, *simulation_variables_, *control_variables_, tol);
-        y_2->axpy(-1.0,*temp_2);
+        y_2->axpy(-1.0,*temp_2); // y_2 = - Ra^T Ru^(-T) y_3 + src_2 - Rau * Ru^-1 y_1
+        // temp_2 = Fau * Ru^-1 y_1.
         objective_->hessVec_21(*temp_2, *Asinv_y_1, *simulation_variables_, *control_variables_, tol);
-        y_2->axpy(-1.0,*temp_2);
+        y_2->axpy(-1.0,*temp_2); // y_2 = - Ra^T Ru^(-T) y_3 + src_2 - Rau * Ru^-1 y_1 - Fau * Ru^-1 y_1.
 
+        ///////////// dst_2 /////////////
+        // z_2 = Fzz^(-1) y_2
         secant_->applyH( *dst_2, *y_2);
         //dst_2->set(*y_2);
 
+        ///////////// dst_1 /////////////
         auto Asinv_Ad_dst_2 = y_1->clone();
+        // temp_1 = Ra * z_2
         equal_constraints_->applyJacobian_2(*temp_1, *dst_2, *simulation_variables_, *control_variables_, tol);
+        // Asinv_Ad_dst_2 = Ru^(-1) * Ra * z_2
         if (use_approximate_preconditioner_) {
             equal_constraints_->applyInverseJacobianPreconditioner_1(*Asinv_Ad_dst_2, *temp_1, *simulation_variables_, *control_variables_, tol);
         } else {
             equal_constraints_->applyInverseJacobian_1(*Asinv_Ad_dst_2, *temp_1, *simulation_variables_, *control_variables_, tol);
         }
-
+        // dst_1 = Ru^(-1) * y_1
         dst_1->set(*Asinv_y_1);
+        // dst_1 = Ru^(-1) * y_1 - Ru^(-1) * Ra * z_2
         dst_1->axpy(-1.0, *Asinv_Ad_dst_2);
 
+        ///////////// dst_3 /////////////
+        // dst_3_rhs starts equal to y_3.
         auto dst_3_rhs = y_3->clone();
+        // temp_1 = Lambda Ruu * Ru^{-1} Ra z_2. This does not include y_3.
         equal_constraints_->applyAdjointHessian_11 (*temp_1, *lagrange_mult_, *Asinv_Ad_dst_2, *simulation_variables_, *control_variables_, tol);
+        // dst_3_rhs = y_3 + Lambda Ruu * Ru^{-1} Ra z_2.
         dst_3_rhs->axpy(1.0, *temp_1);
+        // temp_1 = Fuu * Ru^{-1} Ra z_2.
         objective_->hessVec_11(*temp_1, *Asinv_Ad_dst_2, *simulation_variables_, *control_variables_, tol);
+        // dst_3_rhs = y_3 + (Lambda Ruu + Fuu) Ru^{-1} Ra z_2.
         dst_3_rhs->axpy(1.0, *temp_1);
 
+        // temp_1 = Lambda Rua z_2. Control in, flow out.
         equal_constraints_->applyAdjointHessian_21 (*temp_1, *lagrange_mult_, *dst_2, *simulation_variables_, *control_variables_, tol);
+        // dst_3_rhs = y_3 + (Lambda Ruu + Fuu) Ru^{-1} Ra z_2 - Lambda Rua z_2.
         dst_3_rhs->axpy(-1.0, *temp_1);
+        // temp_1 = Fua z_2. Control in, flow out.
         objective_->hessVec_12(*temp_1, *dst_2, *simulation_variables_, *control_variables_, tol);
+        // dst_3_rhs = y_3 + (Lambda Ruu + Fuu) Ru^{-1} Ra z_2 - (Lambda Rua + Fua) z_2.
         dst_3_rhs->axpy(-1.0, *temp_1);
 
+        // dst_3 = Ru^(-T) dst_3_rhs
         if (use_approximate_preconditioner_) {
             equal_constraints_->applyInverseAdjointJacobianPreconditioner_1(*dst_3, *dst_3_rhs, *simulation_variables_, *control_variables_, tol);
         } else {
@@ -391,6 +427,9 @@ public:
     }
 
 };
+
+
+
 /// Preconditioners from Biros & Ghattas 2005 with additional constraints.
 /** Option to use or ignore second-order term to obtain P4 or P2 preconditioners
  *  Option to use approximate or exact inverses of the Jacobian (transpose) to obtain the Tilde version.
@@ -901,7 +940,7 @@ public:
             flow_constraints = (ROL::makePtrFromRef<PHiLiP::FlowConstraints<PHILIP_DIM>>(dynamic_cast<PHiLiP::FlowConstraints<PHILIP_DIM>&>(state_constraints)));
 
             if (preconditioner_name_ == "P2" || preconditioner_name_ == "P2A") {
-                return std::make_shared<KKT_P2_Preconditioner<Real>> (
+                return std::make_shared<KKT_P2_Preconditioner<Real>> ( // create a new KKT_P2_Preconditioner object by calling KKT_P2_Preconditioner() constructor
                     ROL::makePtrFromRef<ROL::Objective<Real>>(objective),
                     ROL::makePtrFromRef<ROL::Constraint<Real>>(state_constraints),
                     ROL::makePtrFromRef<const ROL::Vector<Real>>(design_variables),

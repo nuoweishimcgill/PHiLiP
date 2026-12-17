@@ -27,6 +27,14 @@ using AdaptVector = dealii::Rol::VectorAdaptor<dealii_Vector>;
  *  The control variables will be some of the the FFD points/directions.
  *  The given @p ffd_design_variables_indices_dim point to the points/directions
  *  used as design variables.
+ *
+ *  FlowConstraints overrides the block functions that need the PHiLiP residual:
+ *  applyJacobian_1/_2, applyAdjointJacobian_1/_2, and applyAdjointHessian_11/_12/_21/_22.
+ *  ROL keeps the functions that only combine those pieces. applyJacobian and
+ *  applyAdjointHessian are not overridden. applyAdjointHessian still lives in
+ *  ROL_Constraint_SimOpt.hpp and calls the four Hessian blocks; those calls hit
+ *  the FlowConstraints versions. applyJacobian and applyAdjointJacobian split the
+ *  design vector in the base class, and the _1 and _2 overrides do the products.
  */
 template<int dim>
 class FlowConstraints : public ROL::Constraint_SimOpt<double> {

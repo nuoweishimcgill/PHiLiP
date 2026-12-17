@@ -17,9 +17,9 @@
 #include "optimization/dealii_solver_rol_vector.hpp"
 
 namespace {
-    constexpr bool USE_SECANT_IN_PRECONDITIONER = false;
+    constexpr bool USE_SECANT_IN_PRECONDITIONER = true;
     constexpr bool USE_DYNAMIC_CAST = false;
-
+    // Helper function to cast between different types.
     template<typename T_out, typename T_in>
     constexpr T_out cast(T_in& v) {
         if constexpr (USE_DYNAMIC_CAST) {
@@ -33,6 +33,7 @@ namespace {
 //#define REPLACE_INVERSE_WITH_IDENTITY
 namespace PHiLiP {
 
+// Class for applying a ROL::LinearOperator to a dealiiSolverVectorWrappingROL
 template<typename Real = double>
 class Dealii_LinearOperator_From_ROL_LinearOperator
 {
@@ -41,20 +42,21 @@ public:
     Dealii_LinearOperator_From_ROL_LinearOperator(ROL::Ptr<ROL::LinearOperator<Real>> rol_linear_operator)
     : rol_linear_operator(rol_linear_operator)
     { };
-
+    // The wrapper lets deal.ii FGMRES call the ROL::LinearOperator
     void vmult (dealiiSolverVectorWrappingROL<Real>       &dst,
                 const dealiiSolverVectorWrappingROL<Real> &src) const
     {
+        // Unwrap the dealiiSolverVectorWrappingROL to get the ROL::Vector
         const ROL::Ptr<const ROL::Vector<Real>> src_rol = src.getVector();
         ROL::Ptr<ROL::Vector<Real>> dst_rol = dst.getVector();
 
         double tol = 1e-15;
+        // Multiply the ROL::Vector by the ROL::LinearOperator
         rol_linear_operator->apply(*dst_rol, *src_rol, tol);
     }
-
-    
 };
 
+// Class for applying the inverse of a ROL::LinearOperator to a dealiiSolverVectorWrappingROL
 template<typename Real = double>
 class Dealii_Preconditioner_From_ROL_LinearOperator
 {
@@ -64,13 +66,16 @@ public:
     : rol_linear_operator(rol_linear_operator)
     { };
 
+    // The wrapper lets deal.ii FGMRES call the inverse of the ROL::LinearOperator
     void vmult (dealiiSolverVectorWrappingROL<Real>       &dst,
                 const dealiiSolverVectorWrappingROL<Real> &src) const
     {
+        // Unwrap the dealiiSolverVectorWrappingROL o get the ROL::Vector
         const ROL::Ptr<const ROL::Vector<Real>> src_rol = src.getVector();
         ROL::Ptr<ROL::Vector<Real>> dst_rol = dst.getVector();
 
         double tol = 1e-15;
+        // Multiply the ROL::Vector by the inverse of the ROL::LinearOperator
         rol_linear_operator->applyInverse(*dst_rol, *src_rol, tol);
     }
 
@@ -88,11 +93,7 @@ class PDAS_P24_Constrained_Preconditioner: public ROL::LinearOperator<Real>
 protected:
     const ROL::Ptr<const ROL::PartitionedVector<Real>>  design_variables_;     ///< Design variables.
 
-    // Needed if we want P4 preconditioner.
-    // However, this means having access to the Objective_SimOpt within the SlacklessObjective.
-    // ROL currently does not provide getters for this.
-    // Since SlacklessObjective is automatically generated, we cannot add getters through our own definition.
-    // const ROL::Ptr<ROL::Objective_SimOpt<Real>>         objective_;            ///< Objective function.
+    const ROL::Ptr<ROL::Objective_SimOpt<Real>>         objective_;            ///< Objective function.
 
     const ROL::Ptr<PHiLiP::FlowConstraints<PHILIP_DIM>> state_constraints_; ///< Equality constraints.
     const ROL::Ptr<const ROL::Vector<Real>>             dual_state_;        ///< Lagrange multipliers associated with state coonstraints.
@@ -111,7 +112,6 @@ protected:
     ROL::Ptr<const ROL::Vector<Real>>             control_variables_;    ///< Control design variables.
     ROL::Ptr<const ROL::Vector<Real>>             slack_variables_;    ///< Slack variables emanating from bounded constraints.
     const ROL::Ptr<ROL::Secant<Real> >                  secant_;               ///< Secant method used to precondition the reduced Hessian.
-
     /// Use an approximate inverse of the Jacobian and Jacobian transpose using
     /// the preconditioner to obtain the "tilde" operator version of Biros and Ghattas.
 
@@ -131,15 +131,15 @@ protected:
     const unsigned int mpi_rank; ///< MPI rank used to reset the deallog depth
     dealii::ConditionalOStream pcout; ///< Parallel std::cout that only outputs on mpi_rank==0
 private:
-    std::vector<ROL::Ptr<ROL::Vector<Real>>> cx;
-    std::vector<ROL::Ptr<ROL::Vector<Real>>> cs;
-    std::vector<ROL::Ptr<ROL::Vector<Real>>> cs_Rsinv;
-    std::vector<ROL::Ptr<ROL::Vector<Real>>> cs_Rsinv_Rx;
-    std::vector<ROL::Ptr<ROL::Vector<Real>>> C;
-    std::vector<ROL::Ptr<ROL::Vector<Real>>> C_Lzz;
+    std::vector<ROL::Ptr<ROL::Vector<Real>>> cx; // cx = h_a
+    std::vector<ROL::Ptr<ROL::Vector<Real>>> cs; // cs = h_u
+    std::vector<ROL::Ptr<ROL::Vector<Real>>> cs_Rsinv; // cs_Rsinv = h_u Ru^{-1}
+    std::vector<ROL::Ptr<ROL::Vector<Real>>> cs_Rsinv_Rx; // cs_Rsinv_Rx = h_u Ru^{-1}Ra
+    std::vector<ROL::Ptr<ROL::Vector<Real>>> C; //C == h_a - h_u Ru^{-1}Ra
+    std::vector<ROL::Ptr<ROL::Vector<Real>>> C_Lzz; //C_Lzz = C*Lzz
     //std::vector<ROL::Ptr<ROL::Vector<Real>>> C_Lzz_Ct;
-    dealii::FullMatrix<double> C_Lzz_Ct;
-    dealii::FullMatrix<double> C_Lzz_Ct_inv;
+    dealii::FullMatrix<double> C_Lzz_Ct; //CB^{-1}C^T
+    dealii::FullMatrix<double> C_Lzz_Ct_inv; //(CB^{-1}C^T)^{-1}
 
     const Real one = 1.0;
 
@@ -151,6 +151,13 @@ public:
             const ROL::Ptr<ROL::Secant<Real> > secant_;
             const ROL::Ptr<ROL::BoundConstraint<Real>> bound_constraints_;
             const ROL::Ptr<const ROL::Vector<Real> > des_plus_dual_;
+            const ROL::Ptr<const ROL::Vector<Real> > control_variables_;
+            const ROL::Ptr<ROL::Objective_SimOpt<Real>> objective_;
+            const ROL::Ptr<PHiLiP::FlowConstraints<PHILIP_DIM>> state_constraints_;
+            const ROL::Ptr<const ROL::Vector<Real>> simulation_variables_;
+            const ROL::Ptr<const ROL::Vector<Real>> dual_state_;
+            const ROL::Ptr<ROL::Constraint_Partitioned<Real>> equality_constraints_;
+            const ROL::Ptr<const ROL::PartitionedVector<Real>> dual_equality_;
             Real bounded_constraint_tolerance_;
 
             ROL::Ptr<ROL::Vector<Real>> x2_adj_sim_ctl_bnd;
@@ -160,17 +167,33 @@ public:
               const ROL::Ptr<ROL::Secant<Real> > secant,
               const ROL::Ptr<ROL::BoundConstraint<Real>> bound_constraints,
               const ROL::Ptr<const ROL::Vector<Real> > des_plus_dual,
-              const Real constraint_tolerance)
+              const Real constraint_tolerance,
+              const ROL::Ptr<const ROL::Vector<Real> > control_variables,
+              const ROL::Ptr<ROL::Objective_SimOpt<Real>> objective,
+              const ROL::Ptr<PHiLiP::FlowConstraints<PHILIP_DIM>> state_constraints,
+              const ROL::Ptr<const ROL::Vector<Real>> simulation_variables,
+              const ROL::Ptr<const ROL::Vector<Real>> dual_state,
+              const ROL::Ptr<ROL::Constraint_Partitioned<Real>> equality_constraints,
+              const ROL::Ptr<const ROL::PartitionedVector<Real>> dual_equality)
               : C(C)
               , secant_(secant)
               , bound_constraints_(bound_constraints)
               , des_plus_dual_(des_plus_dual)
+              , control_variables_(control_variables)
+              , objective_(objective)
+              , state_constraints_(state_constraints)
+              , simulation_variables_(simulation_variables)
+              , dual_state_(dual_state)
+              , equality_constraints_(equality_constraints)
+              , dual_equality_(dual_equality)
               , bounded_constraint_tolerance_(constraint_tolerance)
             { 
+                // Get the simulation and control design variables from the des_plus_dual_ vector
                 const auto &des_plus_dual_partitioned = cast<const ROL::PartitionedVector<Real>&>(*des_plus_dual_);
                 x2_adj_sim_ctl_bnd = des_plus_dual_partitioned.get(0)->clone();
             }
 
+            // 
             void apply( ROL::Vector<Real> &Hv, const ROL::Vector<Real> &v, Real &tol ) const
             {
                 (void) v;
@@ -183,20 +206,22 @@ public:
 
                 const auto &v_partitioned = cast<const ROL::PartitionedVector<Real>&>(v);
 
-                // Break down x2
+                // Break down x2 (control design variable and slack design variables)
                 const ROL::Ptr< const ROL::Vector<Real> > x2 = v_partitioned.get(0);
                 const auto &x2_partitioned = cast<const ROL::PartitionedVector<Real>&>(*x2);
 
                 ROL::Ptr< const ROL::Vector<Real> > x2_ctl;
                 std::vector<ROL::Ptr< const ROL::Vector<Real> >> x2_slk_vec(neq);
-
+                // Get the control design variables from the x2 vector
                 unsigned int ith_x2_partition = 0;
                 x2_ctl = x2_partitioned.get(ith_x2_partition++);
+
+                // Get the slack design variables from the x2 vector
                 for (unsigned int ieq = 0; ieq < neq; ++ieq) {
                     x2_slk_vec[ieq] = x2_partitioned.get(ith_x2_partition++);
                 }
 
-                // Break down x4
+                // Break down x4 (multipliers)
                 const ROL::Ptr< const ROL::Vector<Real> > x4 = v_partitioned.get(1);
                 const auto &x4_partitioned = cast<const ROL::PartitionedVector<Real>&>(*x4);
 
@@ -205,41 +230,24 @@ public:
                 std::vector<ROL::Ptr< const ROL::Vector<Real> >> x4_adj_equ_var(neq);
                 ROL::Ptr< const ROL::Vector<Real> > x4_adj_sim_ctl_bnd;
                 std::vector<ROL::Ptr< const ROL::Vector<Real> >> x4_adj_slk_bnd(neq);
-
+                
+                // Get the multipliers of the extra equalityconstraints
                 for (unsigned int ieq = 0; ieq < neq; ++ieq) {
                     x4_adj_equ_var[ieq] = x4_partitioned.get(ith_x4_partition++);
                     //std::cout << "x4_adj_equ_var " << ieq << " norm: " << x4_adj_equ_var[ieq]->norm() << std::endl;
                 }
+                // Get the bound multiplier on the flow and constraint vector
                 x4_adj_sim_ctl_bnd = x4_partitioned.get(ith_x4_partition++);
+
+                // Get the bound multiplier on the slack variables
                 for (unsigned int ieq = 0; ieq < neq; ++ieq) {
                     x4_adj_slk_bnd[ieq] = x4_partitioned.get(ith_x4_partition++);
                 }
 
-                // std::cout << " x2->dimension() " << x2->dimension() << std::endl;
-                // std::cout << " x2_partitioned->numVectors() " << x2_partitioned.numVectors() << std::endl;
-                // std::cout << " x4->dimension() " << x4->dimension() << std::endl;
-                // std::cout << " x4_partitioned->numVectors() " << x4_partitioned.numVectors() << std::endl;
-
-                // std::cout << " x2_ctl->dimension() " << x2_ctl->dimension() << std::endl;
-                // std::cout << " x2_slk_vec.size() " << x2_slk_vec.size() << std::endl;
-                // for (unsigned int ieq = 0; ieq < neq; ++ieq) {
-                //     std::cout << " x2_slk_vec["<<ieq<<"]->dimension() " << x2_slk_vec[ieq]->dimension() << std::endl;
-                // }
-
-                // std::cout << " x4_adj_equ_var.size() " << x4_adj_equ_var.size() << std::endl;
-                // for (unsigned int ieq = 0; ieq < neq; ++ieq) {
-                //     std::cout << " x4_adj_equ_var["<<ieq<<"]->dimension() " << x4_adj_equ_var[ieq]->dimension() << std::endl;
-                // }
-                // std::cout << " x4_adj_sim_ctl_bnd->dimension() " << x4_adj_sim_ctl_bnd->dimension() << std::endl;
-                // std::cout << " x4_adj_slk_bnd.size() " << x4_adj_slk_bnd.size() << std::endl;
-                // for (unsigned int ieq = 0; ieq < neq; ++ieq) {
-                //     std::cout << " x4_adj_slk_bnd["<<ieq<<"]->dimension() " << x4_adj_slk_bnd[ieq]->dimension() << std::endl;
-                // }
-
-
+                // Cast the Hv vector to a partitioned vector
                 auto &Hv_partitioned = cast<ROL::PartitionedVector<Real>&>(Hv);
 
-                // Break down y2
+                // Break down y2 (RHS for multipliers)
                 const ROL::Ptr< ROL::Vector<Real> > y2 = Hv_partitioned.get(0);
                 auto &y2_partitioned = cast<ROL::PartitionedVector<Real>&>(*y2);
 
@@ -248,16 +256,18 @@ public:
                 std::vector<ROL::Ptr< ROL::Vector<Real> >> y2_adj_equ_var(neq);
                 ROL::Ptr< ROL::Vector<Real> > y2_adj_sim_ctl_bnd;
                 std::vector<ROL::Ptr< ROL::Vector<Real> >> y2_adj_slk_bnd(neq);
-
+                // Get the RHS for the multipliers of the extra equalityconstraints
                 for (unsigned int ieq = 0; ieq < neq; ++ieq) {
                     y2_adj_equ_var[ieq] = y2_partitioned.get(ith_y2_partition++);
                 }
+                // Get the RHS for the bound multiplier on the flow and constraint vector
                 y2_adj_sim_ctl_bnd = y2_partitioned.get(ith_y2_partition++);
+                // Get the RHS for the bound multiplier on the slack design variables
                 for (unsigned int ieq = 0; ieq < neq; ++ieq) {
                     y2_adj_slk_bnd[ieq] = y2_partitioned.get(ith_y2_partition++);
                 }
 
-                // Break down y3
+                // Break down y3 (RHS for control design variable and slack design variables)
                 const ROL::Ptr< ROL::Vector<Real> > y3 = Hv_partitioned.get(1);
                 auto &y3_partitioned = cast<ROL::PartitionedVector<Real>&>(*y3);
 
@@ -265,43 +275,17 @@ public:
                 std::vector<ROL::Ptr< ROL::Vector<Real> >> y3_slk_vec(neq);
 
                 unsigned int ith_y3_partition = 0;
+                // Get the RHS for the control design variable
                 y3_ctl = y3_partitioned.get(ith_y3_partition++);
+                // Get the RHS for the slack design variables
                 for (unsigned int ieq = 0; ieq < neq; ++ieq) {
                     y3_slk_vec[ieq] = y3_partitioned.get(ith_y3_partition++);
                 }
 
-
-
-                // std::cout << " y3->dimension() " << y3->dimension() << std::endl;
-                // std::cout << " y3_partitioned->numVectors() " << y3_partitioned.numVectors() << std::endl;
-                // std::cout << " y2->dimension() " << y2->dimension() << std::endl;
-                // std::cout << " y2_partitioned->numVectors() " << y2_partitioned.numVectors() << std::endl;
-
-                // std::cout << " y3_ctl->dimension() " << y3_ctl->dimension() << std::endl;
-                // std::cout << " y3_slk_vec.size() " << y3_slk_vec.size() << std::endl;
-                // for (unsigned int ieq = 0; ieq < neq; ++ieq) {
-                //     std::cout << " y3_slk_vec["<<ieq<<"]->dimension() " << y3_slk_vec[ieq]->dimension() << std::endl;
-                // }
-
-                // std::cout << " y2_adj_equ_var.size() " << y2_adj_equ_var.size() << std::endl;
-                // for (unsigned int ieq = 0; ieq < neq; ++ieq) {
-                //     std::cout << " y2_adj_equ_var["<<ieq<<"]->dimension() " << y2_adj_equ_var[ieq]->dimension() << std::endl;
-                // }
-                // std::cout << " y2_adj_sim_ctl_bnd->dimension() " << y2_adj_sim_ctl_bnd->dimension() << std::endl;
-                // std::cout << " y2_adj_slk_bnd.size() " << y2_adj_slk_bnd.size() << std::endl;
-                // for (unsigned int ieq = 0; ieq < neq; ++ieq) {
-                //     std::cout << " y2_adj_slk_bnd["<<ieq<<"]->dimension() " << y2_adj_slk_bnd[ieq]->dimension() << std::endl;
-                // }
-
-                // std::cout << " y2_adj_sim_ctl_bnd->dimension() " << y2_adj_sim_ctl_bnd->dimension() << std::endl;
-                // std::cout << " y2_adj_slk_bnd.size() " << y2_adj_slk_bnd.size() << std::endl;
-                // for (unsigned int ieq = 0; ieq < neq; ++ieq) {
-                //     std::cout << " y2_adj_slk_bnd["<<ieq<<"]->dimension() " << y2_adj_slk_bnd[ieq]->dimension() << std::endl;
-                // }
-
                 const Real one = 1.0;
-                // Compute y2
+                //////////// Compute y2 ////////////
                 y2->zero();
+                // Compute the RHS for the multipliers of the extra equalityconstraints
                 for (unsigned int ieq = 0; ieq < neq; ++ieq) {
                     const Real cx_dot_dx = C[ieq]->dot(*x2_ctl);
                     y2_adj_equ_var[ieq]->setScalar(cx_dot_dx);
@@ -310,21 +294,6 @@ public:
 
                 const auto &des_plus_dual_partitioned = cast<const ROL::PartitionedVector<Real>&>(*des_plus_dual_);
 
-                //std::cout
-                //<< " des_plus_dual_->dimension() "
-                //<< des_plus_dual_->dimension()
-                //<< std::endl;
-                //std::cout
-                //<< " des_plus_dual_partitioned.numVectors() "
-                //<< des_plus_dual_partitioned.numVectors()
-                //<< std::endl;
-                //for (unsigned int ivec = 0; ivec < des_plus_dual_partitioned.numVectors(); ++ivec) {
-                //    std::cout << ivec 
-                //    << " des_plus_dual_->get(ivec)->dimension() "
-                //    << des_plus_dual_partitioned.get(ivec)->dimension()
-                //    << std::endl;
-                //}
-
                 ROL::Vector_SimOpt<Real> &x2_adj_sim_ctl_bnd_simopt = cast<ROL::Vector_SimOpt<Real>&>(*x2_adj_sim_ctl_bnd);
                 ROL::Ptr<ROL::Vector<Real>> x2_adj_sim_bnd = x2_adj_sim_ctl_bnd_simopt.get_1();
                 ROL::Ptr<ROL::Vector<Real>> x2_adj_ctl_bnd = x2_adj_sim_ctl_bnd_simopt.get_2();
@@ -332,7 +301,7 @@ public:
                 x2_adj_sim_bnd->zero();
                 x2_adj_ctl_bnd->set(*x2_ctl);
                 
-
+                // Compute the RHS for the bound multiplier on the flow and constraint vector
                 std::vector<ROL::Ptr<ROL::Vector<Real>>> y2_dual_inequality_stdvec(des_plus_dual_partitioned.numVectors());
                 y2_dual_inequality_stdvec[0] = x2_adj_sim_ctl_bnd->clone();
                 y2_dual_inequality_stdvec[0]->set( *x2_adj_sim_ctl_bnd );
@@ -344,12 +313,15 @@ public:
 
                 Real bnd_tol = bounded_constraint_tolerance_;
                 bound_constraints_->pruneInactive(y2_dual_inequality_partitioned, *des_plus_dual_, bnd_tol);
-
+                // Set the RHS for the bound multiplier on the flow and constraint vector
                 y2_adj_sim_ctl_bnd->set(*(y2_dual_inequality_partitioned.get(0)));
+
+                // Set the RHS for the bound multiplier on the slack design variables
                 for (unsigned int ieq = 0; ieq < neq; ++ieq) {
                     y2_adj_slk_bnd[ieq]->set(*(y2_dual_inequality_partitioned.get(ieq+1)));
                 }
 
+                //////////// Compute y3 ////////////
                 std::vector<ROL::Ptr<ROL::Vector<Real>>> x4_des_dual_vec(des_plus_dual_partitioned.numVectors());
                 x4_des_dual_vec[0] = x4_adj_sim_ctl_bnd->clone();
                 x4_des_dual_vec[0]->set(*x4_adj_sim_ctl_bnd);
@@ -362,13 +334,85 @@ public:
                 ROL::Vector<Real> &x4_active_ctl_sim_dual_inequality = *(x4_active_des_dual_inequality.get(0));
                 ROL::Vector_SimOpt<Real> &x4_active_des_dual_inequality_simopt = cast<ROL::Vector_SimOpt<Real>&>(x4_active_ctl_sim_dual_inequality);
                 ROL::Vector<Real> &x4_active_ctl_dual_inequality = *(x4_active_des_dual_inequality_simopt.get_2());
-
+                // compute B x2
                 if (USE_SECANT_IN_PRECONDITIONER) {
                     secant_->applyB( *y3_ctl, *x2_ctl);
                 } else {
-                    y3_ctl->set(*x2_ctl);
+                    // Laa
+                    objective_->hessVec_22(*y3_ctl, *x2_ctl, *simulation_variables_, *control_variables_, tol);
+                    auto RaaV = y3_ctl->clone();
+                    state_constraints_->applyAdjointHessian_22(*RaaV, *dual_state_, *x2_ctl, *simulation_variables_, *control_variables_, tol);
+                    y3_ctl->plus(*RaaV);
+                    auto HaaV = y3_ctl->clone();
+                    for (unsigned int ieq = 0; ieq < neq; ++ ieq) {
+                        auto &h = cast<ROL::Constraint_SimOpt<Real>&>(*equality_constraints_->get(ieq));
+                        h.applyAdjointHessian_22(*HaaV, *dual_equality_->get(ieq), *x2_ctl, *simulation_variables_, *control_variables_, tol);
+                        y3_ctl->plus(*HaaV);
+                    }
+                    // LauRu^-1Ra v 
+                    auto RaV = simulation_variables_->clone();
+                    state_constraints_->applyJacobian_2(*RaV, *x2_ctl, *simulation_variables_, *control_variables_, tol);
+                    auto RuInvRaV = RaV->clone();
+                    state_constraints_->applyInverseJacobian_1(*RuInvRaV, *RaV, *simulation_variables_, *control_variables_, tol);
+
+                    auto FauRuInvRaV = y3_ctl->clone();
+                    objective_->hessVec_21(*FauRuInvRaV, *RuInvRaV, *simulation_variables_, *control_variables_, tol);
+                    y3_ctl->axpy(-one, *FauRuInvRaV); 
+
+                    auto RauRuInvRaV = y3_ctl->clone();
+                    state_constraints_->applyAdjointHessian_12(*RauRuInvRaV, *dual_state_, *RuInvRaV, *simulation_variables_, *control_variables_, tol);
+                    y3_ctl->axpy(-one, *RauRuInvRaV);
+
+                    auto HauRuInvRaV = y3_ctl->clone();
+                    for (unsigned int ieq = 0; ieq < neq; ++ ieq) {
+                        auto &h = cast<ROL::Constraint_SimOpt<Real>&>(*equality_constraints_->get(ieq));
+                        h.applyAdjointHessian_12(*HauRuInvRaV, *dual_equality_->get(ieq), *RuInvRaV, *simulation_variables_, *control_variables_, tol);
+                        y3_ctl->axpy(-one, *HauRuInvRaV);
+                    }
+
+                    // RaTRu^-T(LuaV)
+                    auto LuaV = simulation_variables_->clone();
+                    objective_->hessVec_12(*LuaV, *x2_ctl, *simulation_variables_, *control_variables_, tol);
+                    auto RuaV = simulation_variables_->clone();
+                    state_constraints_->applyAdjointHessian_21(*RuaV, *dual_state_, *x2_ctl, *simulation_variables_, *control_variables_, tol);
+                    LuaV->plus(*RuaV);
+                    auto HuaV = simulation_variables_->clone();
+                    for (unsigned int ieq = 0; ieq < neq; ++ ieq) {
+                        auto &h = cast<ROL::Constraint_SimOpt<Real>&>(*equality_constraints_->get(ieq));
+                        h.applyAdjointHessian_21(*HuaV, *dual_equality_->get(ieq), *x2_ctl, *simulation_variables_, *control_variables_, tol);
+                        LuaV->plus(*HuaV);
+                    }
+                    auto RuInvTLuaV = simulation_variables_->clone();
+                    state_constraints_->applyInverseAdjointJacobian_1(*RuInvTLuaV, *LuaV, *simulation_variables_, *control_variables_, tol);
+                    auto RaTRuInvTLuaV = y3_ctl->clone();
+                    state_constraints_->applyAdjointJacobian_2(*RaTRuInvTLuaV, *RuInvTLuaV, *simulation_variables_, *control_variables_, tol);
+                    y3_ctl->axpy(-one, *RaTRuInvTLuaV);
+
+                    // + Ra^T Ru^{-T} L_uu s
+                    auto Luu_s = simulation_variables_->clone();
+                    objective_->hessVec_11(*Luu_s, *RuInvRaV, *simulation_variables_, *control_variables_, tol);
+                    auto Ruu_s = simulation_variables_->clone();
+                    state_constraints_->applyAdjointHessian_11(
+                        *Ruu_s, *dual_state_, *RuInvRaV, *simulation_variables_, *control_variables_, tol);
+                    Luu_s->plus(*Ruu_s);
+                    auto Huu_s = simulation_variables_->clone();
+                    for (unsigned int ieq = 0; ieq < neq; ++ieq) {
+                        auto &h = cast<ROL::Constraint_SimOpt<Real>&>(*equality_constraints_->get(ieq));
+                        h.applyAdjointHessian_11(
+                            *Huu_s, *dual_equality_->get(ieq), *RuInvRaV,
+                            *simulation_variables_, *control_variables_, tol);
+                        Luu_s->plus(*Huu_s);
+                    }
+                    auto RuTinv_Luu_s = simulation_variables_->clone();
+                    state_constraints_->applyInverseAdjointJacobian_1(
+                        *RuTinv_Luu_s, *Luu_s, *simulation_variables_, *control_variables_, tol);
+                    auto RaT_RuTinv_Luu_s = y3_ctl->clone();
+                    state_constraints_->applyAdjointJacobian_2(
+                        *RaT_RuTinv_Luu_s, *RuTinv_Luu_s, *simulation_variables_, *control_variables_, tol);
+                    y3_ctl->plus(*RaT_RuTinv_Luu_s);
                 }
 
+                // compute y3 = y3 + C^T x4
                 for (unsigned int ieq = 0; ieq < neq; ++ieq) {
                     const ROL::SingletonVector<Real> &x4_adj_equ_var_singleton = cast<const ROL::SingletonVector<Real>&>(*x4_adj_equ_var[ieq]);
                     y3_ctl->axpy(x4_adj_equ_var_singleton.getValue(), *C[ieq]);
@@ -376,6 +420,7 @@ public:
                 y3_ctl->axpy(one, x4_active_ctl_dual_inequality);
                 (void)x4_active_ctl_dual_inequality;
 
+                // Compute the RHS for the slack design variables
                 for (unsigned int ieq = 0; ieq < neq; ++ieq) {
                     y3_slk_vec[ieq]->set(*x4_adj_equ_var[ieq]);
                     y3_slk_vec[ieq]->scale(-one);
@@ -389,6 +434,7 @@ public:
                 //std::abort();
             }
     };
+
     class Identity_Preconditioner_FlipVectors : public ROL::LinearOperator<Real> {
         public:
           void apply( ROL::Vector<Real> &Hv, const ROL::Vector<Real> &v, Real &tol ) const
@@ -533,7 +579,7 @@ public:
     /// Constructor.
     PDAS_P24_Constrained_Preconditioner(
         const ROL::Ptr<const ROL::Vector<Real>>             design_variables,
-        //const ROL::Ptr<ROL::Objective_SimOpt<Real>>         objective_simopt,
+        const ROL::Ptr<ROL::Objective_SimOpt<Real>>         objective_simopt,
         const ROL::Ptr<ROL::Constraint<Real>>               state_constraints,
         const ROL::Ptr<const ROL::Vector<Real>>             dual_state,
         const ROL::Ptr<ROL::Constraint_Partitioned<Real>>   equality_constraints,
@@ -546,7 +592,7 @@ public:
         const bool use_second_order_terms = true,
         const bool use_approximate_preconditioner = false)
         : design_variables_ (ROL::makePtrFromRef<const ROL::PartitionedVector<Real>>(cast<const ROL::PartitionedVector<Real>&>(*design_variables)))
-        //, objective_(objective_simopt)
+        , objective_(objective_simopt)
         , state_constraints_(ROL::makePtrFromRef<PHiLiP::FlowConstraints<PHILIP_DIM>>(cast<PHiLiP::FlowConstraints<PHILIP_DIM>&>(*state_constraints)))
         , dual_state_(dual_state)
         , equality_constraints_simopt_(equality_constraints)
@@ -577,6 +623,7 @@ public:
         //std::cout << "n_other_dual " << n_other_dual << std::endl;
         //std::abort();
 
+        // Get the simulation and control design variables from the design_variables_ vector
         simulation_and_control_variables_ = ROL::makePtrFromRef(cast<const ROL::Vector_SimOpt<Real>&> (*(design_variables_->get(0))));
         simulation_variables_ = simulation_and_control_variables_->get_1();
         control_variables_ = simulation_and_control_variables_->get_2();
@@ -588,7 +635,7 @@ public:
         (void) error_precond1;
         (void) error_precond2;
 
-
+        // Get the slack design variables from the design_variables_ vector
         std::vector<ROL::Ptr<ROL::Vector<Real>>> slack_vecs;
         const unsigned int n_vec = design_variables_->numVectors();
         for (unsigned int i_vec = 1; i_vec < n_vec; ++i_vec) {
@@ -599,49 +646,9 @@ public:
         slack_variables_ = ROL::makePtrFromRef(slack_variables_partitioned);
 
         initialize_constraint_sensitivities();
-
-        // if (use_approximate_preconditioner_) {
-        //     const int error_precond1 = equal_constraints_->construct_JacobianPreconditioner_1(*simulation_variables_, *control_variables_);
-        //     const int error_precond2 = equal_constraints_->construct_AdjointJacobianPreconditioner_1(*simulation_variables_, *control_variables_);
-        //     assert(error_precond1 == 0);
-        //     assert(error_precond2 == 0);
-        //     (void) error_precond1;
-        //     (void) error_precond2;
-        // }
-
-        // const auto &design_simopt = cast<const ROL::Vector_SimOpt<Real>&>(*design_variables);
-
-        // const ROL::Ptr<const ROL::Vector<Real>> input_1 = design_simopt.get_1();
-        // const ROL::Ptr<const ROL::Vector<Real>> input_2 = design_simopt.get_2();
-        // const ROL::Ptr<const ROL::Vector<Real>> input_3 = dual_state;
-        // const ROL::Ptr<const ROL::Vector<Real>> input_4 = other_lagrange_mult;
-
-        // y1 = input_1->clone();
-        // y2 = input_2->clone();
-        // y3 = input_3->clone();
-        // y4 = input_4->clone();
-
-        // temp_1 = input_1->clone();
-        // if (use_second_order_terms_) {
-        //     Rsinv_y1 = input_1->clone();
-        //     Lxs_Rsinv_y1 = input_2->clone();
-        // }
-
-        // const unsigned int n_other_constraints = dual_equality_->dimension();
-        // cs.resize(n_other_constraints);
-        // //for (unsigned int i_other_constraints = 0; i_other_constraints < n_other_constraints; ++i_other_constraints) {
-        // //    cs[i_other_constraints] = input_1->clone();
-
-        // //    const auto i_basis_vector = cs[i_other_constraints].basis(i_other_constraints);
-        // //    equality_constraints_simopt_->applyAdjointJacobian_1(
-
-        // //    equality_constraints_simopt_->applyJacobian_2
-        // //}
-
-        // RsTinv_cs = input_1->clone();
     };
 
-
+    // Precompute the C and D (C and cs_Rsinv)
     void initialize_constraint_sensitivities()
     {
         Real tol = 1e-15;
@@ -690,8 +697,9 @@ public:
             C[i]->axpy(-one,*cs_Rsinv_Rx[i]);
 
             C_Lzz[i] = cx[i]->clone();
-            secant_->applyB(*C_Lzz[i],*C[i]);
-            C_Lzz[i]->set(*C[i]);
+            secant_->applyH(*C_Lzz[i],*C[i]);
+            //C_Lzz[i]->set(*C[i]);
+            std::cout << "Applying actualB^-1 " << std::endl;
 
         }
         for(unsigned int i = 0; i < n_equality_constraints_; ++i) {
@@ -711,6 +719,8 @@ public:
     /// Application of KKT preconditionner on vector input outputted into output.
     //void vmult (dealiiSolverVectorWrappingROL<Real>       &output,
     //            const dealiiSolverVectorWrappingROL<Real> &input) const
+    
+    // Compute the ouput = P^-1 * input
     void applyInverse( ROL::Vector<Real> &output, const ROL::Vector<Real> &input, Real &tol ) const
     {
         output.set(input);
@@ -719,17 +729,21 @@ public:
         //const ROL::Ptr<const ROL::Vector<Real>> input_rol = input.getVector();
         const ROL::Ptr<const ROL::Vector<Real>> input_rol = ROL::makePtrFromRef(input);
         const auto &input_partitioned = cast<const ROL::PartitionedVector<Real>&>(*input_rol);
+        // KKT input: design [flow, controls, slacks], equality multipliers, bound multipliers.
         const ROL::Ptr< const ROL::Vector<Real> > input_design           = input_partitioned.get(0);
         const ROL::Ptr< const ROL::Vector<Real> > input_dual_equality    = input_partitioned.get(1);
         const ROL::Ptr< const ROL::Vector<Real> > input_dual_inequality  = input_partitioned.get(2);
 
+        // Non-slack design block is SimOpt: get_1() = flow state u, get_2() = FFD controls α.
         const ROL::Ptr< const ROL::Vector<Real> > input_design_sim_ctl = (cast<const ROL::PartitionedVector<Real>&>(*input_design)).get(0);
         const ROL::Ptr< const ROL::Vector<Real> > input_design_simulation = (cast<const ROL::Vector_SimOpt<Real>&>(*input_design_sim_ctl)).get_1();
         const ROL::Ptr< const ROL::Vector<Real> > input_design_control    = (cast<const ROL::Vector_SimOpt<Real>&>(*input_design_sim_ctl)).get_2();
 
+        // Equality multipliers: block 0 is the flow adjoint ψ. The rest are h_i multipliers λ.
         const ROL::Ptr< const ROL::Vector<Real> > input_simdual_equality = (cast<const ROL::PartitionedVector<Real>&>(*input_dual_equality)).get(0);
-
         std::vector<ROL::Ptr<ROL::Vector<Real>>> input_nonsimdual_stdvec = extract_nonsim_dual_equality( cast<const ROL::PartitionedVector<Real>&>(*input_dual_equality) );
+        
+        // Construct z4
         const ROL::PartitionedVector<Real> &input_dual_inequality_partitioned = cast<const ROL::PartitionedVector<Real>&>(*input_dual_inequality);
         const unsigned int n_vec_dual_inequality = input_dual_inequality_partitioned.numVectors();
         for (unsigned int i_vec = 0; i_vec < n_vec_dual_inequality; ++i_vec) {
@@ -738,18 +752,22 @@ public:
         }
         const ROL::Ptr< const ROL::PartitionedVector<Real> > input_nonsimdual = ROL::makePtr<const ROL::PartitionedVector<Real>> (input_nonsimdual_stdvec);
 
+        // KKT output: design [flow, controls, slacks], equality multipliers, bound multipliers.
         auto &output_partitioned = cast<ROL::PartitionedVector<Real>&>(output);
         const ROL::Ptr<       ROL::Vector<Real> > output_design          = output_partitioned.get(0);
         const ROL::Ptr<       ROL::Vector<Real> > output_dual_equality   = output_partitioned.get(1);
         const ROL::Ptr<       ROL::Vector<Real> > output_dual_inequality = output_partitioned.get(2);
 
+        // Non-slack design block is SimOpt: get_1() = flow state u, get_2() = FFD controls α.
         const ROL::Ptr< ROL::Vector<Real> > output_design_sim_ctl = (cast<ROL::PartitionedVector<Real>&>(*output_design)).get(0);
         const ROL::Ptr< ROL::Vector<Real> > output_design_simulation = (cast<ROL::Vector_SimOpt<Real>&>(*output_design_sim_ctl)).get_1();
         const ROL::Ptr< ROL::Vector<Real> > output_design_control    = (cast<ROL::Vector_SimOpt<Real>&>(*output_design_sim_ctl)).get_2();
 
+        // Equality multipliers: block 0 is the flow adjoint ψ. The rest are h_i multipliers λ.
         const ROL::Ptr< ROL::Vector<Real> > output_simdual_equality = (cast<ROL::PartitionedVector<Real>&>(*output_dual_equality)).get(0);
-
         std::vector<ROL::Ptr<ROL::Vector<Real>>> output_nonsimdual_stdvec = extract_nonsim_dual_equality( cast<ROL::PartitionedVector<Real>&>(*output_dual_equality) );
+        
+        // Construct x4
         ROL::PartitionedVector<Real> &output_dual_inequality_partitioned = cast<ROL::PartitionedVector<Real>&>(*output_dual_inequality);
         for (unsigned int i_vec = 0; i_vec < n_vec_dual_inequality; ++i_vec) {
             output_nonsimdual_stdvec.push_back(output_dual_inequality_partitioned.get(i_vec)->clone());
@@ -757,25 +775,28 @@ public:
         }
         const ROL::Ptr< ROL::PartitionedVector<Real> > output_nonsimdual = ROL::makePtr<ROL::PartitionedVector<Real>> (output_nonsimdual_stdvec);
 
+        // Construct z (input)
         const ROL::Ptr< const ROL::Vector<Real> >            z1 = input_design_simulation;
         const ROL::Ptr< const ROL::PartitionedVector<Real> > z2 = extract_control_and_slacks(cast<const ROL::PartitionedVector<Real> &> (*input_design));
         const ROL::Ptr< const ROL::Vector<Real> >            z3 = input_simdual_equality;
         const ROL::Ptr< const ROL::PartitionedVector<Real> > z4 = input_nonsimdual;
 
+        // Construct x (final output)
         const ROL::Ptr< ROL::Vector<Real> >                  x1 = output_design_simulation;
         const ROL::Ptr< ROL::PartitionedVector<Real> >       x2 = extract_control_and_slacks(cast<ROL::PartitionedVector<Real> &> (*output_design));
         const ROL::Ptr< ROL::Vector<Real> >                  x3 = output_simdual_equality;
         const ROL::Ptr< ROL::PartitionedVector<Real> >       x4 = output_nonsimdual;
 
+        // Construct y (first output)
         const ROL::Ptr< ROL::Vector<Real> >                  y1 = z3->clone();
         const ROL::Ptr< ROL::PartitionedVector<Real> >       y2 = ROL::makePtr<ROL::PartitionedVector<Real>>(cast<ROL::PartitionedVector<Real>&>(*z4->clone()));
         const ROL::Ptr< ROL::PartitionedVector<Real> >       y3 = ROL::makePtr<ROL::PartitionedVector<Real>>(cast<ROL::PartitionedVector<Real>&>(*z2->clone()));
         const ROL::Ptr< ROL::Vector<Real> >                  y4 = z1->clone();
 
-        // y1
+        //////////// Compute y1 ////////////
         y1->set(*z3);
 
-        // y2
+        //////////// Compute y2 ////////////
         const ROL::Ptr< ROL::Vector<Real> > Rsinv_y1 = y1->clone();
         if (use_approximate_preconditioner_) {
             state_constraints_->applyInverseJacobianPreconditioner_1(*Rsinv_y1, *y1, *simulation_variables_, *control_variables_, tol);
@@ -800,7 +821,7 @@ public:
 
         y2->axpy(-one, *cs_Rsinv_y1);
 
-        // y4
+        //////////// Compute y4 ////////////
         y4->set(*z1);
         // if (use_second_order_terms_) {
         //     equality_constraints_simopt_->applyAdjointHessian_12(*Lxs_Rsinv_y1, *dual_state_, *Rsinv_y1, *simulation_variables_, *control_variables_, tol);
@@ -809,7 +830,7 @@ public:
         //     y2->axpy(-1.0,*Lxs_Rsinv_y1);
         // }
 
-        // y3
+        //////////// Compute y3 ////////////
         y3->set(*z2);
 
         const ROL::Ptr< ROL::Vector<Real> > RsTinv_y4 = y4->clone();
@@ -836,17 +857,17 @@ public:
 
         y3->axpy(-one, *RxallT_RsTinv_y4);
 
-        // Need to solve for x2 and x4 simultaneously
+        //////////// Solve for x2 and x4 simultaneously ////////////
         // [ (cx - cs Rsinv Rx)          0              ]    [x2]   =   [y2]
         // [        Lzz          (cx - cs Rsinv Rx)^T   ]    [x4]   =   [y3]
         Teuchos::ParameterList gmres_setting;
-        //gmres_setting.sublist("General").sublist("Krylov").set("Absolute Tolerance", 1e-6);
-        //gmres_setting.sublist("General").sublist("Krylov").set("Relative Tolerance", 1e-4);
         gmres_setting.sublist("General").sublist("Krylov").set("Absolute Tolerance", 1e-15);
         gmres_setting.sublist("General").sublist("Krylov").set("Relative Tolerance", 1e-15);
         gmres_setting.sublist("General").sublist("Krylov").set("Iteration Limit", 300);
-        //gmres_setting.sublist("General").sublist("Krylov").set("Use Initial Guess", true);
         gmres_setting.sublist("General").sublist("Krylov").set("Use Initial Guess", false);
+        //gmres_setting.sublist("General").sublist("Krylov").set("Absolute Tolerance", 1e-6);
+        //gmres_setting.sublist("General").sublist("Krylov").set("Relative Tolerance", 1e-4);
+        //gmres_setting.sublist("General").sublist("Krylov").set("Use Initial Guess", true);
         ROL::Ptr< ROL::Krylov<Real> > krylov = ROL::KrylovFactory<Real>(gmres_setting);
         auto &gmres = cast<ROL::GMRES<Real>&>(*krylov);
 
@@ -858,12 +879,14 @@ public:
             );
 
         const ROL::Ptr<ROL::Secant<Real> > Lzz = secant_;
-        ROL::Ptr<ROL::LinearOperator<Real> > CLzzC_block_operator = ROL::makePtr<CLzzC_block>(C, Lzz, bound_constraints_, des_plus_dual_, bounded_constraint_tolerance_);
+        ROL::Ptr<ROL::LinearOperator<Real> > CLzzC_block_operator = ROL::makePtr<CLzzC_block>(
+            C, Lzz, bound_constraints_, des_plus_dual_, bounded_constraint_tolerance_, control_variables_,
+            objective_, state_constraints_, simulation_variables_, dual_state_, equality_constraints_simopt_, dual_equality_);
         ROL::Ptr<ROL::LinearOperator<Real> > precond_identity = ROL::makePtr<Identity_Preconditioner_FlipVectors>();
         int iter_Krylov_, flag_Krylov_;
         gmres.run(*x2_x4,*CLzzC_block_operator,*y2_y3,*precond_identity,iter_Krylov_,flag_Krylov_);
 
-        // Solve for x1
+        //////////// Solve for x1 ////////////
         ROL::Ptr<ROL::Vector<Real>> Rx_x2 = x1->clone();
         state_constraints_->applyJacobian_2(*Rx_x2, *(x2->get(0)), *simulation_variables_, *control_variables_, tol);
         ROL::Ptr<ROL::Vector<Real>> y1_minus_Rx_x2 = y1->clone();
@@ -878,143 +901,41 @@ public:
         x1->set(*y1_minus_Rx_x2);
 #endif
 
-        // Solve for x3
+        //////////// Solve for x3 ////////////
         x3->set(*RsTinv_y4);
         for(unsigned int i = 0; i < n_equality_constraints_; ++ i) {
             const ROL::Vector<Real> &x4_dual_equ = *(x4->get(i));
             const ROL::SingletonVector<Real> &x4_dual_equ_singleton = cast<const ROL::SingletonVector<Real>&>(x4_dual_equ);
             const Real x4_dual_equ_val = x4_dual_equ_singleton.getValue();
-            x3->axpy(x4_dual_equ_val, *cs_Rsinv[i]);
+            x3->axpy(-x4_dual_equ_val, *cs_Rsinv[i]);
         }
 
+        ///// update x2 back to the design variables and slack variables //////
+        output_design_control->set(*(x2->get(0)));
 
- 
-        // // const ROL::Ptr<const ROL::Vector<Real>> src_design = output_design_constraint.get_1();
-        // // const auto &src_state_split_control = cast<const ROL::Vector_SimOpt<Real>&>(*src_design);
-        // // const ROL::Ptr<const ROL::Vector<Real>> z1 = src_state_split_control.get_1();
-        // // const ROL::Ptr<const ROL::Vector<Real>> z2 = src_state_split_control.get_2();
+        // output.get(0) = output_design
+        auto &out_design_parts = cast<ROL::PartitionedVector<Real>&>(*output_design);
 
-        // // const ROL::Ptr<const ROL::Vector<Real>> src_constraint = output_design_constraint.get_2();
-        // // const auto &src_constraintpde_split_constraintother = cast<const ROL::Vector_SimOpt<Real>&>(*src_constraint);
-        // // const ROL::Ptr<const ROL::Vector<Real>> z3 = src_constraintpde_split_constraintother.get_1();
-        // // const ROL::Ptr<const ROL::Vector<Real>> z4 = src_constraintpde_split_constraintother.get_2();
+        // output.get(0).get(i) = x2.get(i) for slack variables
+        for (unsigned int i = 1; i < out_design_parts.numVectors(); ++i) {
+            out_design_parts.get(i)->set(*(x2->get(i)));
+        }
 
-        // // // Split output vector
-        // // ROL::Ptr<ROL::Vector<Real>> dst_rol = dst.getVector();
-        // // auto &dst_design_split_constraint = cast<ROL::Vector_SimOpt<Real>&>(*dst_rol);
+        //////////// update x4 back to the multipliers ////////////
+        // output.get(1) = output_dual_equality
+        auto &out_equality_parts = cast<ROL::PartitionedVector<Real>&>(*output_dual_equality);
 
-        // // ROL::Ptr<ROL::Vector<Real>> dst_design = dst_design_split_constraint.get_1();
-        // // auto &dst_state_split_control = cast<ROL::Vector_SimOpt<Real>&>(*dst_design);
-        // // ROL::Ptr<ROL::Vector<Real>> x1 = dst_state_split_control.get_1();
-        // // ROL::Ptr<ROL::Vector<Real>> x2 = dst_state_split_control.get_2();
+        // output.get(1).get(i + 1) = x4.get(i) for the extra-constraint multipliers
+        for (unsigned int i = 0; i < n_equality_constraints_; ++i) {
+            out_equality_parts.get(i + 1)->set(*(x4->get(i)));
+        }
 
-        // // ROL::Ptr<ROL::Vector<Real>> dst_constraint = dst_design_split_constraint.get_2();
-        // // auto &dst_constraintpde_split_constraintother = cast<ROL::Vector_SimOpt<Real>&>(*dst_constraint);
-        // // ROL::Ptr<ROL::Vector<Real>> x3 = dst_constraintpde_split_constraintother.get_1();
-        // // ROL::Ptr<ROL::Vector<Real>> x4 = dst_constraintpde_split_constraintother.get_2();
-
-        // ROL::Ptr<ROL::Vector<Real>> x1, x2, x3, x4;
-        // ROL::Ptr<ROL::Vector<Real>> z1, z2, z3, z4;
-
-        // // Evaluate y ********************
-
-        // // Evaluate y1 = z3
-        // y1->set(*z3);
-
-        // // Evaluate y2 = z4 - (cs Rs^{-1}) y1
-        // y2->set(*z4);
-
-        // if (use_second_order_terms_) {
-        //     // Evaluate Rs^{-1} y1
-        //     if (use_approximate_preconditioner_) {
-        //         equality_constraints_simopt_->applyInverseJacobianPreconditioner_1(*Rsinv_y1, *y1, *simulation_variables_, *control_variables_, tol);
-        //     } else {
-        //         equality_constraints_simopt_->applyInverseJacobian_1(*Rsinv_y1, *y1, *simulation_variables_, *control_variables_, tol);
-        //     }
-
-        //     equality_constraints_simopt_->applyAdjointHessian_11 (*temp_1, *dual_state_, *Rsinv_y1, *simulation_variables_, *control_variables_, tol);
-        //     y3->axpy(-1.0, *temp_1);
-        //     objective_->hessVec_11(*temp_1, *Rsinv_y1, *simulation_variables_, *control_variables_, tol);
-        //     y3->axpy(-1.0, *temp_1);
-        // }
-
-        // // Evaluate y2 = z2 - Rx^{T} Rs^{-T} y3 - Lxs Rs^{-1} y1  
-        // auto RsTinv_y3 = y3->clone();
-        // if (use_approximate_preconditioner_) {
-        //     equality_constraints_simopt_->applyInverseAdjointJacobianPreconditioner_1(*RsTinv_y3, *y3, *simulation_variables_, *control_variables_, tol);
-        // } else {
-        //     equality_constraints_simopt_->applyInverseAdjointJacobian_1(*RsTinv_y3, *y3, *simulation_variables_, *control_variables_, tol);
-        // }
-        // equality_constraints_simopt_->applyAdjointJacobian_2(*y2, *RsTinv_y3, *simulation_variables_, *control_variables_, tol);
-        // y2->scale(-1.0);
-        // y2->plus(*z2);
-
-        // if (use_second_order_terms_) {
-        //     equality_constraints_simopt_->applyAdjointHessian_12(*Lxs_Rsinv_y1, *dual_state_, *Rsinv_y1, *simulation_variables_, *control_variables_, tol);
-        //     y2->axpy(-1.0,*Lxs_Rsinv_y1);
-        //     objective_->hessVec_21(*Lxs_Rsinv_y1, *Rsinv_y1, *simulation_variables_, *control_variables_, tol);
-        //     y2->axpy(-1.0,*Lxs_Rsinv_y1);
-        // }
-
-        // // Evaluate x ********************
-
-        // // x2 = Lzz^{-1} y2
-        // const bool use_secant = true;
-        // if (use_secant) {
-        //     secant_->applyH( *x2, *y2);
-        // } else {
-        //     x2->set(*y2);
-        // }
-
-        // // x1 = Rs^{-1} (y1 - Ad x2)
-
-        // // temp1 = y1 - Ad x2
-        // equality_constraints_simopt_->applyJacobian_2(*temp_1, *x2, *simulation_variables_, *control_variables_, tol);
-        // temp_1->scale(-1.0);
-        // temp_1->axpy(1.0, *y1);
-
-        // auto Rsinv_y1_minus_Ad_x2 = y1->clone();
-        // if (use_approximate_preconditioner_) {
-        //     equality_constraints_simopt_->applyInverseJacobianPreconditioner_1(*x1, *temp_1, *simulation_variables_, *control_variables_, tol);
-        // } else {
-        //     equality_constraints_simopt_->applyInverseJacobian_1(*x1, *temp_1, *simulation_variables_, *control_variables_, tol);
-        // }
-
-        // // x3 = Rs^{-T} x3_rhs
-        // // x3_rhs  = y3
-        // auto x3_rhs = y3->clone();
-
-        // if (use_second_order_terms_) {
-
-        //     // x3_rhs += -(Lsx - Lss Rs^{-1} Rx x2)
-
-        //     auto negative_Rsinv_Ad_x2 = Rsinv_y1_minus_Ad_x2;
-        //     negative_Rsinv_Ad_x2->axpy(-1.0, *Rsinv_y1);
-
-        //     equality_constraints_simopt_->applyAdjointHessian_11 (*temp_1, *dual_state_, *negative_Rsinv_Ad_x2, *simulation_variables_, *control_variables_, tol);
-        //     x3_rhs->axpy(-1.0, *temp_1);
-        //     objective_->hessVec_11(*temp_1, *negative_Rsinv_Ad_x2, *simulation_variables_, *control_variables_, tol);
-        //     x3_rhs->axpy(-1.0, *temp_1);
-
-        //     equality_constraints_simopt_->applyAdjointHessian_21 (*temp_1, *dual_state_, *x2, *simulation_variables_, *control_variables_, tol);
-        //     x3_rhs->axpy(-1.0, *temp_1);
-        //     objective_->hessVec_12(*temp_1, *x2, *simulation_variables_, *control_variables_, tol);
-        //     x3_rhs->axpy(-1.0, *temp_1);
-        // }
-
-        // // x3 = Rs^{-T} x3_rhs
-        // if (use_approximate_preconditioner_) {
-        //     equality_constraints_simopt_->applyInverseAdjointJacobianPreconditioner_1(*x3, *x3_rhs, *simulation_variables_, *control_variables_, tol);
-        // } else {
-        //     equality_constraints_simopt_->applyInverseAdjointJacobian_1(*x3, *x3_rhs, *simulation_variables_, *control_variables_, tol);
-        // }
-
-        // if (mpi_rank == 0) {
-        //     dealii::deallog.depth_console(99);
-        // } else {
-        //     dealii::deallog.depth_console(0);
-        // }
-
+        // output.get(2).get(i) = x4.get(n_eq + i) for the bound multipliers
+        for (unsigned int i = 0; i < n_vec_dual_inequality; ++i) {
+            output_dual_inequality_partitioned.get(i)->set(
+                *(x4->get(n_equality_constraints_ + i))
+            );
+        }
     }
 
 };

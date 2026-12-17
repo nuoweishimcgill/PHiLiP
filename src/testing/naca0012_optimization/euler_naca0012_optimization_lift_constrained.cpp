@@ -64,6 +64,7 @@ const bool USE_LIFT_CONSTRAINT   = true;
 const bool USE_MOMENT_CONSTRAINT = false;
 const bool USE_VOLUME_CONSTRAINT = true;
 const bool USE_DESIGN_CONSTRAINT = true;
+const double FFD_BOUND = 0.1;
 
 enum class OptimizationAlgorithm { full_space_birosghattas, full_space_composite_step, reduced_space_bfgs, reduced_space_newton, reduced_sqp };
 enum class Preconditioner { P2, P2A, P4, P4A, identity };
@@ -76,7 +77,7 @@ const OptimizationProblemType optimization_problem_type = OptimizationProblemTyp
 //const OptimizationProblemType optimization_problem_type = OptimizationProblemType::lift_target;
 //const OptimizationProblemType optimization_problem_type = OptimizationProblemType::inverse_pressure_design;
 
-const std::vector<Preconditioner> precond_list { Preconditioner::P2, Preconditioner::P2A };
+const std::vector<Preconditioner> precond_list {  Preconditioner::P2 };
 //const std::vector<Preconditioner> precond_list { Preconditioner::P2, Preconditioner::P2A, Preconditioner::P4, Preconditioner::P4A };
 //const std::vector<OptimizationAlgorithm> opt_list { OptimizationAlgorithm::full_space_birosghattas, OptimizationAlgorithm::reduced_space_bfgs, OptimizationAlgorithm::reduced_space_newton };
 //const std::vector<OptimizationAlgorithm> opt_list { OptimizationAlgorithm::reduced_space_bfgs };
@@ -87,11 +88,11 @@ const std::vector<Preconditioner> precond_list { Preconditioner::P2, Preconditio
 const std::vector<OptimizationAlgorithm> opt_list {
     //OptimizationAlgorithm::reduced_space_newton,
     OptimizationAlgorithm::full_space_birosghattas,
-    OptimizationAlgorithm::reduced_space_bfgs,
+    //OptimizationAlgorithm::reduced_space_bfgs,
     };
 
 const unsigned int POLY_START = 0;
-const unsigned int POLY_END = 2; // Can do until at least P2
+const unsigned int POLY_END = 0; // Can do until at least P2
 
 //const unsigned int n_des_var_start = 10;//20;
 //const unsigned int n_des_var_end   = 40;//100;
@@ -103,10 +104,10 @@ const unsigned int POLY_END = 2; // Can do until at least P2
 //const std::vector<unsigned int> n_des_var_list { 5, 10, 20, 40 };//20;
 //const std::vector<unsigned int> n_des_var_list { 15, 25, 30, 35 };//20;
 //const std::vector<unsigned int> n_des_var_list { 40 };//20;
-//const std::vector<unsigned int> n_des_var_list { 5, 10, 15, 20, 25, 30, 35, 40 };//20;
+const std::vector<unsigned int> n_des_var_list {25};//20;
 //const std::vector<unsigned int> n_des_var_list { 30, 35, 40 };//20;
 //const std::vector<unsigned int> n_des_var_list { 5 };
-const std::vector<unsigned int> n_des_var_list {5, 10, 15, 20};
+//const std::vector<unsigned int> n_des_var_list {5};
 //const std::vector<unsigned int> n_des_var_list { 160, 320};//20;
 //const std::vector<unsigned int> n_des_var_list { 80, 160};//20;
 //const std::vector<unsigned int> n_des_var_list { 20, 40};//20;
@@ -114,7 +115,7 @@ const std::vector<unsigned int> n_des_var_list {5, 10, 15, 20};
 //const std::vector<unsigned int> n_des_var_list { 160, 320};//20;
 //const std::vector<unsigned int> n_des_var_list { 10, 20 } ;//20;
 
-const int max_design_cycle = 1500;
+const int max_design_cycle = 500;
 const double GRAD_CONVERGENCE = 1e-7;
 
 const double FD_TOL = 1e-6;
@@ -126,7 +127,7 @@ const int PDAS_MAX_ITER = 1;
 
 const double LINEAR_SOLVER_ABS_TOL = 1e-12;
 const double LINEAR_SOLVER_REL_TOL = 1e-4;
-const int LINEAR_SOLVER_MAX_ITS = 500;
+const int LINEAR_SOLVER_MAX_ITS = 1000;
 
 const std::string line_search_curvature = "Null Curvature Condition";
 const std::string line_search_method = "Backtracking";
@@ -529,7 +530,6 @@ getDesignBoundConstraint(
     const bool is_reduced_space) const
 {
     (void) simulation_variables;
-
     struct setUpper : public ROL::Elementwise::UnaryFunction<double> {
         private:
             double zero_;
@@ -542,7 +542,7 @@ getDesignBoundConstraint(
                     //else { return zero_+0.1; }
                 } else if (grid_type == GridType::naca0012) {
                     if (USE_DESIGN_CONSTRAINT) {
-                    if(x>zero_) { return 0.1; }//ROL::ROL_INF<double>(); }
+                    if(x>zero_) { return FFD_BOUND; }//ROL::ROL_INF<double>(); }
                     else { return zero_; }
                     } else {
                         if(x>zero_) { return ROL::ROL_INF<double>(); }
@@ -564,7 +564,7 @@ getDesignBoundConstraint(
                     else        { return -ROL::ROL_INF<double>(); }
                 } else if (grid_type == GridType::naca0012) {
                     if (USE_DESIGN_CONSTRAINT) {
-                    if(x<zero_) { return -1.0*0.1; }//ROL::ROL_INF<double>(); }
+                    if(x<zero_) { return -FFD_BOUND; }//ROL::ROL_INF<double>(); }
                     else { return zero_; }
                     } else {
                         if(x>zero_) { return -ROL::ROL_INF<double>(); }
@@ -587,7 +587,7 @@ getDesignBoundConstraint(
     if (is_reduced_space) return control_bounds;
 
     ROL::Ptr<ROL::BoundConstraint<double>> simulation_bounds = ROL::makePtr<ROL::BoundConstraint<double>>(*simulation_variables);
-    simulation_bounds->deactivate();
+    simulation_bounds->deactivate();// disable simulation variable bounds
     ROL::Ptr<ROL::BoundConstraint<double>> design_bounds = ROL::makePtr<ROL::BoundConstraint_SimOpt<double>> (simulation_bounds, control_bounds);
 
     return design_bounds;
@@ -951,7 +951,7 @@ int EulerNACADragOptimizationLiftConstrained<dim,nstate>
             //std::shared_ptr<HighOrderGrid<dim,double>> naca0012_mesh = read_gmsh <dim, dim> ("naca0012.msh",1);
             //std::shared_ptr<HighOrderGrid<dim,double>> naca0012_mesh = read_gmsh <dim, dim> ("naca0012_hopw_ref"+std::to_string(level)+".msh",1);
             //std::shared_ptr<HighOrderGrid<dim,double>> naca0012_mesh = read_gmsh <dim, dim> ("naca0012_hopw_ref3.msh",1);
-            std::shared_ptr<HighOrderGrid<dim,double>> naca0012_mesh = read_gmsh <dim, dim> ("naca0012_hopw_ref1.msh", 1);
+            std::shared_ptr<HighOrderGrid<dim,double>> naca0012_mesh = read_gmsh <dim, dim> ("naca0012_hopw_ref1.msh",1);
             //std::shared_ptr<HighOrderGrid<dim,double>> naca0012_mesh = read_gmsh <dim, dim> ("naca0012_hopw_ref1.msh", true, 1, false);
             //std::shared_ptr<HighOrderGrid<dim,double>> naca0012_mesh = read_gmsh <dim, dim> ("naca0012_hopw_ref2.msh", 1);
             //naca0012_mesh->refine_global();
@@ -990,6 +990,36 @@ int EulerNACADragOptimizationLiftConstrained<dim,nstate>
     ode_solver->initialize_steady_polynomial_ramping (poly_degree);
     // // Solve the steady state problem
     ode_solver->steady_state();
+
+    dg->assemble_residual();
+
+
+    const unsigned int initial_flow_iter = ode_solver->current_iteration;
+    const unsigned int initial_flow_max_iter = ode_solver->ode_param.nonlinear_max_iterations;
+    const double initial_flow_residual = ode_solver->residual_l2norm;
+    const double initial_flow_tol = ode_solver->ode_param.nonlinear_steady_residual_tolerance;
+    const bool initial_flow_hit_max_iter = (initial_flow_iter >= initial_flow_max_iter);
+    const bool initial_flow_reached_tol = (initial_flow_residual <= initial_flow_tol);
+    if (this->mpi_rank == 0) {
+        std::cout << "Initial flow residual l2norm = " << initial_flow_residual
+                  << "  linfnorm = " << ode_solver->residual_linfnorm
+                  << "  target = " << initial_flow_tol
+                  << std::endl;
+        std::cout << "Initial flow nonlinear iterations = " << initial_flow_iter
+                  << "  max = " << initial_flow_max_iter
+                  << std::endl;
+        if (initial_flow_hit_max_iter) {
+            std::cout << "WARNING: initial flow hit nonlinear_max_iterations=" << initial_flow_max_iter
+                      << ". ODE solver RESETS to the start of this steady_state() call."
+                      << std::endl;
+        } else if (initial_flow_reached_tol) {
+            std::cout << "Initial flow reached residual tolerance (steady state)." << std::endl;
+        } else {
+            std::cout << "WARNING: initial flow stopped before residual tolerance"
+                      << " (relative drop, CFL, or residual blow-up). Not a fully converged steady state."
+                      << std::endl;
+        }
+    }
 
     // Reset to initial_grid
     DealiiVector des_var_sim = dg->solution;

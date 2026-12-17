@@ -66,10 +66,13 @@ public:
         std::cout << "Number of KKT vmult = " << number_of_times << std::endl;
         Real tol = 1e-15;
         const Real one = 1.0;
-
+        
+        // Unwrap the deal.II vectors. The data live in ROL vectors.
         ROL::Ptr<ROL::Vector<Real>> dst_rol = dst.getVector();
         const ROL::Ptr<const ROL::Vector<Real>> src_rol = src.getVector();
 
+        // Each KKT vector is the pair (design, multiplier), not (state, control).
+        // get_1() is the flow state plus the FFD controls. get_2() is the multiplier direction.
         auto &dst_split = dynamic_cast<ROL::Vector_SimOpt<Real>&>(*dst_rol);
         const auto &src_split = dynamic_cast<const ROL::Vector_SimOpt<Real>&>(*src_rol);
 
@@ -81,29 +84,33 @@ public:
         const ROL::Ptr<const ROL::Vector<Real>> src_design = src_split.get_1();
         const ROL::Ptr<const ROL::Vector<Real>> src_constraints = src_split.get_2();
 
-        // Top left block times top vector
+        // Top-left block: (d2L/dx dx) * dx.
+        // Exact: objective Hessian plus the constraint Hessian contracted with lambda.
+        // Otherwise the secant approximation of that block.
         if (secant_ == ROL::nullPtr) {
+            // Computes the objective Hessian and writes it to dst_design.
             objective_->hessVec(*dst_design, *src_design, *design_variables_, tol);
+            // Computes the constrint contibution to a temporary vector.
             equal_constraints_->applyAdjointHessian(*temp_design_variables_size_vector_, *lagrange_mult_, *src_design, *design_variables_, tol);
+            // Adds the constraint contribution to the design result.
             dst_design->axpy(one, *temp_design_variables_size_vector_);
 
             //dst_design->set(*src_design);
         } else {
+            // Applies the secant approximation of the Hessian to the design result.
             secant_->applyB(*dst_design, *src_design);
 
             // Pretend Lagrangian Hessian is identity.
             //dst_design->set(*src_design);
         }
 
-        // Top right block times bottom vector
+        // Top-right block: (dc/dx)^T * dlambda, added onto the design result.
         equal_constraints_->applyAdjointJacobian(*temp_design_variables_size_vector_, *src_constraints, *design_variables_, tol);
         dst_design->axpy(one, *temp_design_variables_size_vector_);
 
-        // Bottom left left block times top vector
+        // Bottom-left block: (dc/dx) * dx. Bottom-right block of the KKT matrix is zero.
         equal_constraints_->applyJacobian(*dst_constraints, *src_design, *design_variables_, tol);
 
-        // Bottom right block times bottom vector
-        // 0 block in KKT
         dealii::deallog.depth_console(99);
     }
 
